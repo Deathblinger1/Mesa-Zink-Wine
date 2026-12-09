@@ -1,5 +1,5 @@
 
-name: Build Mesa Zink for Winlator 11.2
+name: Build glibc ARM64 Zink for Winlator
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build glibc ARM64 Zink
+    name: Build Mesa Zink for Winlator 11.2
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -31,19 +31,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Configure the correct Ubuntu ARM64 package mirror.
-      - name: Configure ARM64 repositories and dependencies
+      # Ubuntu ARM64 packages are hosted on ports.ubuntu.com.
+      - name: Configure ARM64 repositories and install dependencies
         shell: bash
         run: |
           set -euxo pipefail
 
           sudo dpkg --add-architecture arm64
 
-          # Existing Ubuntu repositories serve AMD64 only.
-          sudo sed -i '/^URIs:/a Architectures: amd64' \
-            /etc/apt/sources.list.d/ubuntu.sources
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i '/^URIs:/a Architectures: amd64' \
+              /etc/apt/sources.list.d/ubuntu.sources
+          fi
 
-          # Ubuntu ARM64 packages are hosted on ports.ubuntu.com.
           sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources > /dev/null <<'EOF'
           Types: deb
           URIs: https://ports.ubuntu.com/ubuntu-ports
@@ -90,10 +90,10 @@ jobs:
             libelf-dev:arm64 \
             file zip
 
-          echo "=== Foreign architecture ==="
+          echo "=== Architectures ==="
           dpkg --print-foreign-architectures
 
-          echo "=== ARM64 compiler ==="
+          echo "=== Cross compiler ==="
           aarch64-linux-gnu-gcc --version
 
       - name: Install Meson and Ninja
@@ -154,13 +154,8 @@ jobs:
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
 
-          echo "=== libdrm ==="
           pkg-config --modversion libdrm
-
-          echo "=== Vulkan ==="
           pkg-config --modversion vulkan
-
-          echo "=== X11 ==="
           pkg-config --modversion x11
 
       - name: Download Mesa source
@@ -228,9 +223,10 @@ jobs:
             meson install -C "$BUILD_DIR"
 
           echo "=== Installed Mesa files ==="
-          find "$PACKAGE_DIR/rootfs" -type f -o -type l
+          find "$PACKAGE_DIR/rootfs" \
+            \( -type f -o -type l \) -print
 
-      # Includes libxcb1, which was missing in the previous build.
+      # Bundle XCB and related runtime packages, not just development files.
       - name: Bundle ARM64 runtime dependencies
         shell: bash
         run: |
@@ -244,13 +240,20 @@ jobs:
             libxcb1:arm64 \
             libxcb-glx0:arm64 \
             libxcb-xfixes0:arm64 \
+            libxcb-dri3-0:arm64 \
+            libxcb-present0:arm64 \
+            libxcb-randr0:arm64 \
+            libxcb-sync1:arm64 \
+            libxcb-shm0:arm64 \
+            libxcb-render0:arm64 \
+            libxcb-shape0:arm64 \
             libxshmfence1:arm64 \
             libxau6:arm64 \
             libxdmcp6:arm64
 
           cd ..
 
-          echo "=== Downloaded packages ==="
+          echo "=== Downloaded runtime packages ==="
           ls -lh runtime-debs/
 
           for deb in runtime-debs/*.deb; do
@@ -269,12 +272,19 @@ jobs:
             fi
           done
 
-          echo "=== Bundled runtime libraries ==="
+          echo "=== Bundled XCB libraries ==="
 
           for LIB in \
             libxcb.so.1 \
             libxcb-glx.so.0 \
             libxcb-xfixes.so.0 \
+            libxcb-dri3.so.0 \
+            libxcb-present.so.0 \
+            libxcb-randr.so.0 \
+            libxcb-sync.so.1 \
+            libxcb-shm.so.0 \
+            libxcb-render.so.0 \
+            libxcb-shape.so.0 \
             libxshmfence.so.1 \
             libXau.so.6 \
             libXdmcp.so.6
@@ -284,11 +294,11 @@ jobs:
               -name "$LIB" -print -quit)
 
             if [ -z "$FOUND" ]; then
-              echo "::error::Failed to bundle $LIB"
+              echo "::error::Missing bundled library: $LIB"
               exit 1
             fi
 
-            echo "[OK] $LIB -> $FOUND"
+            echo "[OK] $LIB"
           done
 
       - name: Validate ARM64 libraries and dependencies
@@ -297,8 +307,9 @@ jobs:
           set -euo pipefail
 
           ROOT="$PACKAGE_DIR/rootfs"
+          LIBDIR="$ROOT/usr/lib"
 
-          echo "=== Validate ARM64 shared libraries ==="
+          echo "=== Validate ARM64 ELF files ==="
 
           mapfile -d '' libraries < <(
             find "$ROOT" -type f \
@@ -321,19 +332,22 @@ jobs:
             fi
           done
 
-          echo "=== Check runtime libraries ==="
+          echo "=== Validate required runtime libraries ==="
 
           for LIB in \
             libxcb.so.1 \
             libxcb-glx.so.0 \
             libxcb-xfixes.so.0 \
-            libxshmfence.so.1 \
-            libXau.so.6 \
-            libXdmcp.so.6 \
             libxcb-dri3.so.0 \
             libxcb-present.so.0 \
             libxcb-randr.so.0 \
             libxcb-sync.so.1 \
+            libxcb-shm.so.0 \
+            libxcb-render.so.0 \
+            libxcb-shape.so.0 \
+            libxshmfence.so.1 \
+            libXau.so.6 \
+            libXdmcp.so.6 \
             libX11.so.6 \
             libXext.so.6 \
             libdrm.so.2 \
@@ -357,16 +371,23 @@ jobs:
             echo "[OK] $LIB"
           done
 
-          echo "=== Zink output ==="
+          echo "=== Check Zink output ==="
 
           find "$ROOT" -iname '*zink*' -print
 
           if ! find "$ROOT" -iname '*zink*' -print -quit | grep -q .; then
-            echo "::error::No Zink driver output found."
+            echo "::error::No Zink output found."
             exit 1
           fi
 
-          echo "=== Validation successful ==="
+          echo "=== Check Gallium output ==="
+
+          if ! find "$LIBDIR" -name 'libgallium*.so' -print -quit | grep -q .; then
+            echo "::error::Gallium shared library not found."
+            exit 1
+          fi
+
+          echo "=== Validation passed ==="
 
       - name: Collect build metadata
         shell: bash
@@ -399,6 +420,16 @@ jobs:
             -exec file {} \; \
             > "$PACKAGE_DIR/metadata/file-types.txt"
 
+          find "$PACKAGE_DIR/rootfs" -type f \
+            \( -name '*.so' -o -name '*.so.*' \) \
+            -exec sh -c '
+              for f do
+                echo "===== $f ====="
+                readelf -d "$f" | grep NEEDED || true
+              done
+            ' sh {} + \
+            > "$PACKAGE_DIR/metadata/elf-needed.txt"
+
           find "$PACKAGE_DIR" -type f \
             ! -name SHA256SUMS \
             -print0 | sort -z | xargs -0 sha256sum \
@@ -410,10 +441,11 @@ jobs:
           This is not a verified Winlator installer.
 
           Do not overwrite existing graphics libraries until
-          runtime dependencies and GLX loading are verified.
+          runtime dependencies, GLX loading, and Vulkan integration
+          have been verified on the device.
 
-          This package does not include or replace Turnip
-          or the Android system Vulkan driver.
+          This package does not include or replace Turnip or
+          the Android system Vulkan driver.
           EOF
 
       - name: Create ZIP package
@@ -425,6 +457,9 @@ jobs:
 
           zip -qr \
             ../Mesa-Zink-Winlator-11.2-ARM64-GLIBC.zip .
+
+          unzip -t \
+            ../Mesa-Zink-Winlator-11.2-ARM64-GLIBC.zip
 
       - name: Upload Winlator Zink package
         uses: actions/upload-artifact@v4
