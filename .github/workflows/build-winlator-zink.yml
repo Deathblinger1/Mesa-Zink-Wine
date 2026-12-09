@@ -256,11 +256,13 @@ jobs:
             libexpat1:arm64 \
             zlib1g:arm64 \
             libzstd1:arm64 \
-            libelf1t64:arm64
+            libelf1t64:arm64 \
+            libbsd0:arm64 \
+            libmd0:arm64
 
           cd ..
 
-          echo "=== Downloaded ARM64 packages ==="
+          echo "=== Downloaded ARM64 runtime packages ==="
           ls -lh runtime-debs/
 
           for deb in runtime-debs/*.deb; do
@@ -323,6 +325,8 @@ jobs:
             libz.so.1
             libzstd.so.1
             libelf.so.1
+            libbsd.so.0
+            libmd.so.0
           )
 
           echo "=== Validate required runtime libraries ==="
@@ -376,7 +380,95 @@ jobs:
 
           echo "=== Runtime validation passed ==="
 
-      - name: Collect ELF dependency diagnostics
+      - name: Audit ELF dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="$PACKAGE_DIR/rootfs"
+          LIBDIR="$ROOT/usr/lib"
+          mkdir -p "$PACKAGE_DIR/metadata"
+
+          find "$ROOT" -type f \
+            \( -name '*.so' -o -name '*.so.*' \) \
+            -exec sh -c '
+              for f do
+                echo "===== $f ====="
+                readelf -d "$f" | grep NEEDED || true
+              done
+            ' sh {} + \
+            > "$PACKAGE_DIR/metadata/elf-needed.txt"
+
+          # These are supplied by Winlator's glibc runtime,
+          # not copied from Ubuntu into this Mesa package.
+          CORE_LIBRARIES=(
+            libc.so.6
+            libm.so.6
+            libdl.so.2
+            libpthread.so.0
+            librt.so.1
+            ld-linux-aarch64.so.1
+            libgcc_s.so.1
+            libstdc++.so.6
+          )
+
+          echo "=== Audit direct ELF dependencies ==="
+
+          python3 - "$ROOT" "${CORE_LIBRARIES[@]}" <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          root = sys.argv[1]
+          core = set(sys.argv[2:])
+          available = set()
+
+          for base, dirs, files in os.walk(root):
+              for name in files:
+                  if ".so" in name:
+                      available.add(name)
+
+          needed = set()
+          for base, dirs, files in os.walk(root):
+              for name in files:
+                  path = os.path.join(base, name)
+                  if not os.path.isfile(path):
+                      continue
+                  try:
+                      output = subprocess.check_output(
+                          ["readelf", "-d", path],
+                          stderr=subprocess.DEVNULL,
+                          text=True
+                      )
+                  except Exception:
+                      continue
+
+                  needed.update(
+                      re.findall(r"Shared library: \[(.*?)\]", output)
+                  )
+
+          missing = sorted(needed - available - core)
+
+          print("=== Required libraries ===")
+          for item in sorted(needed):
+              if item in available:
+                  print("[PACKAGE]", item)
+              elif item in core:
+                  print("[WINLATOR CORE]", item)
+              else:
+                  print("[MISSING]", item)
+
+          if missing:
+              print("Unresolved dependencies:")
+              for item in missing:
+                  print(" -", item)
+              sys.exit(1)
+
+          print("All direct ELF dependencies resolved.")
+          PY
+
+      - name: Collect build metadata
         shell: bash
         run: |
           set -euxo pipefail
@@ -406,16 +498,6 @@ jobs:
             \( -name '*.so' -o -name '*.so.*' \) \
             -exec file {} \; \
             > "$PACKAGE_DIR/metadata/file-types.txt"
-
-          find "$PACKAGE_DIR/rootfs" -type f \
-            \( -name '*.so' -o -name '*.so.*' \) \
-            -exec sh -c '
-              for f do
-                echo "===== $f ====="
-                readelf -d "$f" | grep NEEDED || true
-              done
-            ' sh {} + \
-            > "$PACKAGE_DIR/metadata/elf-needed.txt"
 
           find "$PACKAGE_DIR" -type f \
             ! -name SHA256SUMS \
