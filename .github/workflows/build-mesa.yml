@@ -147,6 +147,52 @@ jobs:
           echo "ANDROID_DEPS_PREFIX=$RUNNER_TEMP/android-arm64-deps" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/android-arm64-deps"
 
+      - name: Prepare Android dev_t compatibility macros for libdrm
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/libdrm-android-devmacros.h" <<'EOF'
+          #include <stdint.h>
+          #include <sys/types.h>
+
+          /*
+           * Linux dev_t encoding helpers for Android/Bionic targets where
+           * sys/sysmacros.h does not expose major(), minor(), and makedev().
+           */
+          #ifndef major
+          #define major(dev) \
+            ((unsigned int)((((uint64_t)(dev) >> 8) & 0xfffULL) | \
+                            (((uint64_t)(dev) >> 32) & ~0xfffULL)))
+          #endif
+
+          #ifndef minor
+          #define minor(dev) \
+            ((unsigned int)((((uint64_t)(dev)) & 0xffULL) | \
+                            (((uint64_t)(dev) >> 12) & ~0xffULL)))
+          #endif
+
+          #ifndef makedev
+          #define makedev(maj, min) \
+            ((dev_t)((((uint64_t)(min)) & 0xffULL) | \
+                     ((((uint64_t)(maj)) & 0xfffULL) << 8) | \
+                     ((((uint64_t)(min)) & ~0xffULL) << 12) | \
+                     ((((uint64_t)(maj)) & ~0xfffULL) << 32)))
+          #endif
+          EOF
+
+          cat > "$RUNNER_TEMP/test-devmacros.c" <<'EOF'
+          #include <sys/types.h>
+          #include "libdrm-android-devmacros.h"
+          int main(void) {
+            dev_t d = makedev(226, 128);
+            return (major(d) == 226 && minor(d) == 128) ? 0 : 1;
+          }
+          EOF
+
+          "$ANDROID_TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang" \
+            "$RUNNER_TEMP/test-devmacros.c" -o "$RUNNER_TEMP/test-devmacros"
+          echo "LIBDRM_ANDROID_COMPAT_HEADER=$RUNNER_TEMP/libdrm-android-devmacros.h" >> "$GITHUB_ENV"
+          echo "Android major/minor/makedev compatibility macros validated."
+
       - name: Build Android ARM64 libdrm dependency
         shell: bash
         run: |
@@ -155,6 +201,7 @@ jobs:
           export PKG_CONFIG_LIBDIR="$ANDROID_VULKAN_PKGCONFIG:$ANDROID_TOOLCHAIN/sysroot/usr/lib/aarch64-linux-android/$ANDROID_API/pkgconfig:$ANDROID_TOOLCHAIN/sysroot/usr/lib/aarch64-linux-android/pkgconfig"
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_SYSROOT_DIR=""
+          export CFLAGS="-include $LIBDRM_ANDROID_COMPAT_HEADER"
 
           LIBDRM_VERSION="2.4.133"
           curl -L --retry 4 --retry-all-errors --retry-delay 5 \
