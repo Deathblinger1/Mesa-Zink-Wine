@@ -1,11 +1,11 @@
 
-name: Build Winlator 11.2 Zink ARM64
+name: Build Mesa Zink for Winlator 11.2
 
 on:
   workflow_dispatch:
     inputs:
       mesa_ref:
-        description: "Mesa source version"
+        description: "Mesa version or Git reference"
         required: true
         default: "mesa-26.2.8"
 
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Mesa Zink for Winlator 11.2
+    name: Build glibc ARM64 Zink
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -31,19 +31,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Ubuntu ARM64 packages must come from ports.ubuntu.com.
-      - name: Configure Ubuntu ARM64 repositories and dependencies
+      # Configure the correct Ubuntu ARM64 package mirror.
+      - name: Configure ARM64 repositories and dependencies
         shell: bash
         run: |
           set -euxo pipefail
 
           sudo dpkg --add-architecture arm64
 
-          # Restrict the existing Ubuntu repositories to AMD64.
+          # Existing Ubuntu repositories serve AMD64 only.
           sudo sed -i '/^URIs:/a Architectures: amd64' \
             /etc/apt/sources.list.d/ubuntu.sources
 
-          # Configure the official Ubuntu ARM64 repository.
+          # Ubuntu ARM64 packages are hosted on ports.ubuntu.com.
           sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources > /dev/null <<'EOF'
           Types: deb
           URIs: https://ports.ubuntu.com/ubuntu-ports
@@ -90,10 +90,10 @@ jobs:
             libelf-dev:arm64 \
             file zip
 
-          echo "=== Foreign architectures ==="
+          echo "=== Foreign architecture ==="
           dpkg --print-foreign-architectures
 
-          echo "=== Cross compiler ==="
+          echo "=== ARM64 compiler ==="
           aarch64-linux-gnu-gcc --version
 
       - name: Install Meson and Ninja
@@ -230,8 +230,8 @@ jobs:
           echo "=== Installed Mesa files ==="
           find "$PACKAGE_DIR/rootfs" -type f -o -type l
 
-      # Bundle compatible ARM64 glibc runtime dependencies.
-      - name: Bundle missing runtime libraries
+      # Includes libxcb1, which was missing in the previous build.
+      - name: Bundle ARM64 runtime dependencies
         shell: bash
         run: |
           set -euxo pipefail
@@ -241,6 +241,7 @@ jobs:
           cd runtime-debs
 
           apt-get download \
+            libxcb1:arm64 \
             libxcb-glx0:arm64 \
             libxcb-xfixes0:arm64 \
             libxshmfence1:arm64 \
@@ -249,6 +250,9 @@ jobs:
 
           cd ..
 
+          echo "=== Downloaded packages ==="
+          ls -lh runtime-debs/
+
           for deb in runtime-debs/*.deb; do
             dpkg-deb -x "$deb" runtime-extracted
           done
@@ -256,19 +260,36 @@ jobs:
           DEST="$PACKAGE_DIR/rootfs/usr/lib"
           mkdir -p "$DEST"
 
-          if [ -d runtime-extracted/usr/lib/aarch64-linux-gnu ]; then
-            cp -a runtime-extracted/usr/lib/aarch64-linux-gnu/. "$DEST/"
-          fi
+          for DIR in \
+            runtime-extracted/usr/lib/aarch64-linux-gnu \
+            runtime-extracted/lib/aarch64-linux-gnu
+          do
+            if [ -d "$DIR" ]; then
+              cp -a "$DIR"/. "$DEST"/
+            fi
+          done
 
           echo "=== Bundled runtime libraries ==="
 
-          find "$DEST" \
-            \( -name 'libxcb-glx.so*' \
-            -o -name 'libxcb-xfixes.so*' \
-            -o -name 'libxshmfence.so*' \
-            -o -name 'libXau.so*' \
-            -o -name 'libXdmcp.so*' \) \
-            -ls
+          for LIB in \
+            libxcb.so.1 \
+            libxcb-glx.so.0 \
+            libxcb-xfixes.so.0 \
+            libxshmfence.so.1 \
+            libXau.so.6 \
+            libXdmcp.so.6
+          do
+            FOUND=$(find "$DEST" \
+              \( -type f -o -type l \) \
+              -name "$LIB" -print -quit)
+
+            if [ -z "$FOUND" ]; then
+              echo "::error::Failed to bundle $LIB"
+              exit 1
+            fi
+
+            echo "[OK] $LIB -> $FOUND"
+          done
 
       - name: Validate ARM64 libraries and dependencies
         shell: bash
@@ -277,7 +298,7 @@ jobs:
 
           ROOT="$PACKAGE_DIR/rootfs"
 
-          echo "=== Validate shared library architecture ==="
+          echo "=== Validate ARM64 shared libraries ==="
 
           mapfile -d '' libraries < <(
             find "$ROOT" -type f \
@@ -285,11 +306,13 @@ jobs:
           )
 
           if (( ${#libraries[@]} == 0 )); then
-            echo "::error::No shared libraries installed."
+            echo "::error::No shared libraries found."
             exit 1
           fi
 
           for library in "${libraries[@]}"; do
+            echo "Checking $library"
+
             file "$library"
 
             if ! readelf -h "$library" | grep -q 'AArch64'; then
@@ -298,35 +321,48 @@ jobs:
             fi
           done
 
-          echo "=== Check required runtime libraries ==="
+          echo "=== Check runtime libraries ==="
 
-          for name in \
+          for LIB in \
+            libxcb.so.1 \
             libxcb-glx.so.0 \
             libxcb-xfixes.so.0 \
             libxshmfence.so.1 \
-            libxcb.so.1 \
+            libXau.so.6 \
+            libXdmcp.so.6 \
+            libxcb-dri3.so.0 \
+            libxcb-present.so.0 \
+            libxcb-randr.so.0 \
+            libxcb-sync.so.1 \
             libX11.so.6 \
+            libXext.so.6 \
             libdrm.so.2 \
             libz.so.1 \
             libzstd.so.1 \
             libstdc++.so.6 \
             libgcc_s.so.1 \
-            libc.so.6 \
             libm.so.6 \
+            libc.so.6 \
             ld-linux-aarch64.so.1
           do
-            if ! find "$ROOT/usr/lib" \
+            FOUND=$(find "$ROOT" \
               \( -type f -o -type l \) \
-              -name "$name" -print -quit | grep -q .; then
-              echo "::error::Missing runtime library: $name"
+              -name "$LIB" -print -quit)
+
+            if [ -z "$FOUND" ]; then
+              echo "::error::Missing runtime library: $LIB"
               exit 1
             fi
+
+            echo "[OK] $LIB"
           done
 
-          echo "=== Check Zink driver ==="
+          echo "=== Zink output ==="
 
-          if ! find "$ROOT" -iname '*zink*' -print | grep -q .; then
-            echo "::error::No Zink output found."
+          find "$ROOT" -iname '*zink*' -print
+
+          if ! find "$ROOT" -iname '*zink*' -print -quit | grep -q .; then
+            echo "::error::No Zink driver output found."
             exit 1
           fi
 
@@ -371,14 +407,13 @@ jobs:
           cat > "$PACKAGE_DIR/INSTALLATION-WARNING.txt" <<'EOF'
           EXPERIMENTAL WINLATOR 11.2 ZINK BUILD
 
-          This package is not a verified Winlator installer.
+          This is not a verified Winlator installer.
 
-          Do not overwrite existing graphics libraries until the
-          complete runtime dependency tree and GLX loading behavior
-          have been verified on the device.
+          Do not overwrite existing graphics libraries until
+          runtime dependencies and GLX loading are verified.
 
-          This package does not include or replace Turnip or the
-          Android system Vulkan driver.
+          This package does not include or replace Turnip
+          or the Android system Vulkan driver.
           EOF
 
       - name: Create ZIP package
