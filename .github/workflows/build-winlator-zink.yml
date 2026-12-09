@@ -38,13 +38,11 @@ jobs:
 
           sudo dpkg --add-architecture arm64
 
-          # Keep the normal Ubuntu repositories AMD64-only.
           if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
             sudo sed -i '/^URIs:/a Architectures: amd64' \
               /etc/apt/sources.list.d/ubuntu.sources
           fi
 
-          # Ubuntu ARM64 packages use ports.ubuntu.com.
           sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources > /dev/null <<'EOF'
           Types: deb
           URIs: https://ports.ubuntu.com/ubuntu-ports
@@ -233,8 +231,7 @@ jobs:
           find "$PACKAGE_DIR/rootfs" \
             \( -type f -o -type l \) -print
 
-      # Download and bundle the X11/XCB ARM64 runtime packages.
-      - name: Bundle ARM64 X11 and XCB runtime dependencies
+      - name: Bundle ARM64 X11 XCB and DRM runtime dependencies
         shell: bash
         run: |
           set -euxo pipefail
@@ -265,11 +262,13 @@ jobs:
             libxrandr2:arm64 \
             libxdamage1:arm64 \
             libxxf86vm1:arm64 \
-            libxinerama1:arm64
+            libxinerama1:arm64 \
+            libdrm2:arm64 \
+            libpciaccess0:arm64
 
           cd ..
 
-          echo "=== Downloaded packages ==="
+          echo "=== Downloaded runtime packages ==="
           ls -lh runtime-debs/
 
           for deb in runtime-debs/*.deb; do
@@ -279,7 +278,6 @@ jobs:
           DEST="$PACKAGE_DIR/rootfs/usr/lib"
           mkdir -p "$DEST"
 
-          # Copy ARM64 shared libraries and their symlinks.
           for DIR in \
             runtime-extracted/usr/lib/aarch64-linux-gnu \
             runtime-extracted/lib/aarch64-linux-gnu
@@ -289,7 +287,7 @@ jobs:
             fi
           done
 
-          echo "=== Bundled runtime libraries ==="
+          echo "=== Verify bundled runtime libraries ==="
 
           for LIB in \
             libxcb.so.1 \
@@ -313,7 +311,9 @@ jobs:
             libXrandr.so.2 \
             libXdamage.so.1 \
             libXxf86vm.so.1 \
-            libXinerama.so.1
+            libXinerama.so.1 \
+            libdrm.so.2 \
+            libpciaccess.so.0
           do
             FOUND=$(find "$DEST" \
               \( -type f -o -type l \) \
@@ -388,6 +388,7 @@ jobs:
             libXxf86vm.so.1 \
             libXinerama.so.1 \
             libdrm.so.2 \
+            libpciaccess.so.0 \
             libexpat.so.1 \
             libz.so.1 \
             libzstd.so.1 \
