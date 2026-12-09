@@ -1,7 +1,0 @@
-Target: Android ARM64 / Bionic
-Device: Nothing Phone 3a (A059), Qualcomm Adreno 810
-Graphics path: Mesa Gallium Zink -> Android Vulkan loader -> existing device Vulkan driver
-Mesa Gallium drivers: zink
-Mesa Vulkan drivers built by this workflow: none
-Winlator target: 11.2 Legacy
-Package status: experimental; installation disabled pending ABI/layout validation
