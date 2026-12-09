@@ -218,7 +218,15 @@ jobs:
             -Dfreedreno=disabled \
             -Detnaviv=disabled \
             -Dnouveau=disabled \
-            -Dintel=disabled
+            -Dintel=disabled \
+            -Damdgpu=disabled \
+            -Dradeon=disabled \
+            -Dvmwgfx=disabled \
+            -Domap=disabled \
+            -Dexynos=disabled \
+            -Dtegra=disabled \
+            -Dtests=false \
+            -Dman-pages=disabled
 
           meson compile -C build-libdrm -j 4
           meson install -C build-libdrm
@@ -309,6 +317,7 @@ jobs:
             echo "Mesa ref: $MESA_REF"
             echo "Mesa commit: $(cat mesa-commit.txt)"
             echo "libdrm: 2.4.133 (Android ARM64 cross-built)"
+            echo "libdrm hardware backends: disabled (Zink uses Android Vulkan; no DRM GPU backend bundled)"
             echo "Android NDK: r27c"
             echo "Android API: $ANDROID_API"
             echo "ABI: $ANDROID_ABI"
