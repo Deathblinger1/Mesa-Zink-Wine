@@ -89,7 +89,7 @@ jobs:
             libelf-dev:arm64 \
             file zip
 
-          echo "=== Foreign architecture ==="
+          echo "=== Foreign architectures ==="
           dpkg --print-foreign-architectures
 
           echo "=== ARM64 compiler ==="
@@ -107,12 +107,7 @@ jobs:
 
           "$RUNNER_TEMP/mesa-venv/bin/pip" install \
             "meson>=1.4.0,<2" \
-            ninja \
-            mako \
-            packaging \
-            pyyaml \
-            ply \
-            jinja2
+            ninja mako packaging pyyaml ply jinja2
 
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
@@ -153,13 +148,8 @@ jobs:
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
 
-          echo "=== libdrm ==="
           pkg-config --modversion libdrm
-
-          echo "=== Vulkan ==="
           pkg-config --modversion vulkan
-
-          echo "=== X11 ==="
           pkg-config --modversion x11
 
       - name: Download Mesa source
@@ -213,7 +203,6 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-
           meson compile -C "$BUILD_DIR" -j 4
 
       - name: Install Mesa libraries
@@ -227,11 +216,11 @@ jobs:
             meson install -C "$BUILD_DIR"
 
           echo "=== Installed Mesa files ==="
-
           find "$PACKAGE_DIR/rootfs" \
             \( -type f -o -type l \) -print
 
-      - name: Bundle ARM64 X11 XCB and DRM runtime dependencies
+      # Bundle the runtime packages required by Mesa's X11/GLX stack.
+      - name: Bundle ARM64 runtime dependencies
         shell: bash
         run: |
           set -euxo pipefail
@@ -264,11 +253,15 @@ jobs:
             libxxf86vm1:arm64 \
             libxinerama1:arm64 \
             libdrm2:arm64 \
-            libpciaccess0:arm64
+            libpciaccess0:arm64 \
+            libexpat1:arm64 \
+            zlib1g:arm64 \
+            libzstd1:arm64 \
+            libelf1:arm64
 
           cd ..
 
-          echo "=== Downloaded runtime packages ==="
+          echo "=== Downloaded ARM64 runtime packages ==="
           ls -lh runtime-debs/
 
           for deb in runtime-debs/*.deb; do
@@ -278,129 +271,77 @@ jobs:
           DEST="$PACKAGE_DIR/rootfs/usr/lib"
           mkdir -p "$DEST"
 
+          # Copy both normal and multiarch library directories.
           for DIR in \
             runtime-extracted/usr/lib/aarch64-linux-gnu \
-            runtime-extracted/lib/aarch64-linux-gnu
+            runtime-extracted/lib/aarch64-linux-gnu \
+            runtime-extracted/usr/lib \
+            runtime-extracted/lib
           do
             if [ -d "$DIR" ]; then
-              cp -a "$DIR"/. "$DEST"/
+              find "$DIR" -maxdepth 1 \
+                \( -type f -o -type l \) \
+                -exec cp -a -t "$DEST" {} +
             fi
           done
 
-          echo "=== Verify bundled runtime libraries ==="
+          echo "=== Bundled runtime libraries ==="
+          find "$DEST" -maxdepth 1 \
+            \( -type f -o -type l \) -print | sort
 
-          for LIB in \
-            libxcb.so.1 \
-            libxcb-glx.so.0 \
-            libxcb-xfixes.so.0 \
-            libxcb-dri3.so.0 \
-            libxcb-present.so.0 \
-            libxcb-randr.so.0 \
-            libxcb-sync.so.1 \
-            libxcb-shm.so.0 \
-            libxcb-render.so.0 \
-            libxcb-shape.so.0 \
-            libxshmfence.so.1 \
-            libXau.so.6 \
-            libXdmcp.so.6 \
-            libX11.so.6 \
-            libXext.so.6 \
-            libX11-xcb.so.1 \
-            libXrender.so.1 \
-            libXfixes.so.3 \
-            libXrandr.so.2 \
-            libXdamage.so.1 \
-            libXxf86vm.so.1 \
-            libXinerama.so.1 \
-            libdrm.so.2 \
-            libpciaccess.so.0
-          do
-            FOUND=$(find "$DEST" \
-              \( -type f -o -type l \) \
-              -name "$LIB" -print -quit)
-
-            if [ -z "$FOUND" ]; then
-              echo "::error::Missing bundled library: $LIB"
-              exit 1
-            fi
-
-            if [ ! -e "$FOUND" ]; then
-              echo "::error::Dangling library symlink: $FOUND"
-              exit 1
-            fi
-
-            echo "[OK] $LIB"
-          done
-
-      - name: Validate ARM64 libraries and runtime dependencies
+      - name: Validate ARM64 runtime libraries
         shell: bash
         run: |
           set -euo pipefail
 
           ROOT="$PACKAGE_DIR/rootfs"
+          LIBDIR="$ROOT/usr/lib"
 
-          echo "=== Validate ARM64 shared objects ==="
-
-          mapfile -d '' libraries < <(
-            find "$ROOT" -type f \
-              \( -name '*.so' -o -name '*.so.*' \) -print0
+          # These libraries are expected inside this package.
+          REQUIRED_LIBRARIES=(
+            libxcb.so.1
+            libxcb-glx.so.0
+            libxcb-xfixes.so.0
+            libxcb-dri3.so.0
+            libxcb-present.so.0
+            libxcb-randr.so.0
+            libxcb-sync.so.1
+            libxcb-shm.so.0
+            libxcb-render.so.0
+            libxcb-shape.so.0
+            libxshmfence.so.1
+            libXau.so.6
+            libXdmcp.so.6
+            libX11.so.6
+            libXext.so.6
+            libX11-xcb.so.1
+            libXrender.so.1
+            libXfixes.so.3
+            libXrandr.so.2
+            libXdamage.so.1
+            libXxf86vm.so.1
+            libXinerama.so.1
+            libdrm.so.2
+            libpciaccess.so.0
+            libexpat.so.1
+            libz.so.1
+            libzstd.so.1
+            libelf.so.1
           )
-
-          if (( ${#libraries[@]} == 0 )); then
-            echo "::error::No shared libraries found."
-            exit 1
-          fi
-
-          for library in "${libraries[@]}"; do
-            echo "Checking: $library"
-
-            file "$library"
-
-            if ! readelf -h "$library" | grep -q 'AArch64'; then
-              echo "::error::Wrong architecture: $library"
-              exit 1
-            fi
-          done
 
           echo "=== Validate required runtime libraries ==="
 
-          for LIB in \
-            libxcb.so.1 \
-            libxcb-glx.so.0 \
-            libxcb-xfixes.so.0 \
-            libxcb-dri3.so.0 \
-            libxcb-present.so.0 \
-            libxcb-randr.so.0 \
-            libxcb-sync.so.1 \
-            libxcb-shm.so.0 \
-            libxcb-render.so.0 \
-            libxcb-shape.so.0 \
-            libxshmfence.so.1 \
-            libXau.so.6 \
-            libXdmcp.so.6 \
-            libX11.so.6 \
-            libXext.so.6 \
-            libX11-xcb.so.1 \
-            libXrender.so.1 \
-            libXfixes.so.3 \
-            libXrandr.so.2 \
-            libXdamage.so.1 \
-            libXxf86vm.so.1 \
-            libXinerama.so.1 \
-            libdrm.so.2 \
-            libpciaccess.so.0 \
-            libexpat.so.1 \
-            libz.so.1 \
-            libzstd.so.1 \
-            libstdc++.so.6 \
-            libgcc_s.so.1 \
-            libm.so.6 \
-            libc.so.6 \
-            ld-linux-aarch64.so.1
-          do
-            FOUND=$(find "$ROOT" \
-              \( -type f -o -type l \) \
-              -name "$LIB" -print -quit)
+          for LIB in "${REQUIRED_LIBRARIES[@]}"; do
+            FOUND=""
+
+            while IFS= read -r -d '' candidate; do
+              FOUND="$candidate"
+              break
+            done < <(
+              find "$ROOT" \
+                \( -type f -o -type l \) \
+                -name "$LIB" -print0
+            )
 
             if [ -z "$FOUND" ]; then
               echo "::error::Missing runtime library: $LIB"
@@ -408,12 +349,24 @@ jobs:
             fi
 
             if [ ! -e "$FOUND" ]; then
-              echo "::error::Dangling library symlink: $FOUND"
+              echo "::error::Dangling symlink: $FOUND"
               exit 1
             fi
 
             echo "[OK] $LIB"
           done
+
+          echo "=== Validate ARM64 ELF architecture ==="
+
+          while IFS= read -r -d '' library; do
+            if ! file "$library" | grep -q 'ARM aarch64'; then
+              echo "::error::Wrong architecture: $library"
+              exit 1
+            fi
+          done < <(
+            find "$ROOT" -type f \
+              \( -name '*.so' -o -name '*.so.*' \) -print0
+          )
 
           echo "=== Check Zink output ==="
 
@@ -426,15 +379,15 @@ jobs:
 
           echo "=== Check Gallium output ==="
 
-          if ! find "$ROOT/usr/lib" \
+          if ! find "$LIBDIR" \
             -name 'libgallium*.so' -print -quit | grep -q .; then
             echo "::error::Gallium shared library not found."
             exit 1
           fi
 
-          echo "=== Validation passed ==="
+          echo "=== Runtime library validation passed ==="
 
-      - name: Collect build metadata and ELF dependencies
+      - name: Collect ELF dependency diagnostics
         shell: bash
         run: |
           set -euxo pipefail
@@ -485,12 +438,15 @@ jobs:
 
           This is not a verified Winlator installer.
 
-          Do not overwrite existing graphics libraries until
-          runtime dependencies, GLX loading and Vulkan integration
-          have been verified on the device.
+          The package contains ARM64 Mesa and selected runtime libraries.
+          Winlator must provide a compatible glibc runtime and X11/GLX
+          environment.
 
-          This package does not include or replace Turnip or
-          the Android system Vulkan driver.
+          Do not overwrite existing graphics libraries until the
+          runtime dependencies and Vulkan integration are verified.
+
+          This package does not include or replace Turnip or the
+          Android system Vulkan driver.
           EOF
 
       - name: Create and verify ZIP package
