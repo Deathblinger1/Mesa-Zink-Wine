@@ -78,6 +78,7 @@ jobs:
           test -x "$CXX"
           test -x "$TOOLCHAIN/bin/llvm-ar"
           test -x "$TOOLCHAIN/bin/llvm-strip"
+          test -x "$TOOLCHAIN/bin/llvm-readelf"
           test -f "$TOOLCHAIN/sysroot/usr/include/vulkan/vulkan.h"
 
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
@@ -92,15 +93,12 @@ jobs:
           toolchain = '$ANDROID_TOOLCHAIN'
 
           [binaries]
-          c = [toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang', '-fuse-ld=lld']
-          cpp = [toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang++', '-fuse-ld=lld', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++']
+          c = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang++'
           ar = toolchain / 'bin/llvm-ar'
           strip = toolchain / 'bin/llvm-strip'
           ranlib = toolchain / 'bin/llvm-ranlib'
           pkg-config = '/usr/bin/pkg-config'
-          c_ld = 'lld'
-          cpp_ld = 'lld'
-
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
@@ -278,14 +276,36 @@ jobs:
             -Dgles2=disabled \
             -Dshared-glapi=enabled \
             -Dgallium-drivers=zink \
-            -Dvulkan-drivers= \
+            -Dvulkan-drivers=[] \
             -Dllvm=disabled \
             -Dgbm=disabled \
             -Dzstd=disabled \
             -Dxlib-lease=disabled \
             -Dbuild-tests=false \
             -Db_lto=false \
-            -Dcpp_link_args=-static-libstdc++
+            -Dc_args=-DHAVE_STRUCT_TIMESPEC \
+            -Dcpp_args=-DHAVE_STRUCT_TIMESPEC
+
+      - name: Verify Android timespec compatibility define
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/test-timespec.c" <<'EOF'
+          #include <time.h>
+          #include "src/c11/time.h"
+
+          int main(void)
+          {
+            struct timespec value = {0};
+            return (int)value.tv_sec;
+          }
+          EOF
+
+          "$ANDROID_TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang" \\
+            -DHAVE_STRUCT_TIMESPEC \\
+            -I"$PWD/mesa" \\
+            "$RUNNER_TEMP/test-timespec.c" \\
+            -o "$RUNNER_TEMP/test-timespec"
+          echo "Mesa C11 time header compiles against Android Bionic."
 
       - name: Show configured build summary
         run: |
@@ -302,9 +322,38 @@ jobs:
           mkdir -p "$PACKAGE_DIR/rootfs" "$PACKAGE_DIR/runtime/lib" "$PACKAGE_DIR/metadata"
           DESTDIR="$PWD/$PACKAGE_DIR/rootfs" meson install -C "$BUILD_DIR"
 
-          find "$ANDROID_DEPS_PREFIX/lib" -maxdepth 1 \
-            \( -name 'libdrm.so*' -o -name 'libdrm_*.so*' \) \
-            -exec cp -a {} "$PACKAGE_DIR/runtime/lib/" \;
+          shopt -s nullglob
+          for library in "$ANDROID_DEPS_PREFIX"/lib/libdrm.so* "$ANDROID_DEPS_PREFIX"/lib/libdrm_*.so*; do
+            cp -a "$library" "$PACKAGE_DIR/runtime/lib/"
+          done
+          shopt -u nullglob
+
+      - name: Validate packaged ELF libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' libraries < <(
+            find "$PACKAGE_DIR/rootfs" "$PACKAGE_DIR/runtime" -type f \
+              \( -name '*.so' -o -name '*.so.*' \) -print0
+          )
+
+          if (( ${#libraries[@]} == 0 )); then
+            echo "::error::No shared libraries were installed into the package"
+            find "$PACKAGE_DIR" -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+
+          for library in "${libraries[@]}"; do
+            header="$("$ANDROID_TOOLCHAIN/bin/llvm-readelf" -h "$library")"
+            grep -q 'AArch64' <<< "$header" || {
+              echo "::error::Non-AArch64 library found: $library"
+              "$ANDROID_TOOLCHAIN/bin/llvm-readelf" -h "$library" || true
+              exit 1
+            }
+          done
+
+          printf 'Validated %s AArch64 shared libraries.\n' "${#libraries[@]}"
+          printf '%s\n' "${libraries[@]}"
 
       - name: Collect build metadata and checksums
         shell: bash
@@ -328,12 +377,17 @@ jobs:
             echo "Built at UTC: $(date -u +%FT%TZ)"
           } > "$PACKAGE_DIR/metadata/build-info.txt"
 
-          find "$PACKAGE_DIR" -type f -print0 \
+          find "$PACKAGE_DIR" -type f \
+            ! -path "$PACKAGE_DIR/metadata/SHA256SUMS" \
+            ! -path "$PACKAGE_DIR/metadata/file-types.txt" \
+            -print0 \
             | sort -z \
             | xargs -0 -r sha256sum \
             > "$PACKAGE_DIR/metadata/SHA256SUMS"
 
-          find "$PACKAGE_DIR" -type f -exec file {} \; \
+          find "$PACKAGE_DIR/rootfs" "$PACKAGE_DIR/runtime" -type f \
+            \( -name '*.so' -o -name '*.so.*' \) \
+            -exec file {} \; \
             > "$PACKAGE_DIR/metadata/file-types.txt"
 
           cat > "$PACKAGE_DIR/INSTALLATION-WARNING.txt" <<'EOF'
