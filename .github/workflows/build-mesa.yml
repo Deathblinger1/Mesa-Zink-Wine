@@ -300,12 +300,19 @@ jobs:
           }
           EOF
 
-          "$ANDROID_TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang" \\
-            -DHAVE_STRUCT_TIMESPEC \\
-            -I"$PWD/mesa" \\
-            "$RUNNER_TEMP/test-timespec.c" \\
-            -o "$RUNNER_TEMP/test-timespec"
+          "$ANDROID_TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang" -DHAVE_STRUCT_TIMESPEC -I"$PWD/mesa" "$RUNNER_TEMP/test-timespec.c" -o "$RUNNER_TEMP/test-timespec"
           echo "Mesa C11 time header compiles against Android Bionic."
+
+      - name: Verify configured Android compiler flags
+        shell: bash
+        run: |
+          set -euo pipefail
+          ninja -C "$BUILD_DIR" -t compdb > compile_commands.json
+          if ! grep -q -- '-DHAVE_STRUCT_TIMESPEC' compile_commands.json; then
+            echo "::error::HAVE_STRUCT_TIMESPEC is missing from Mesa compile commands"
+            exit 1
+          fi
+          echo "HAVE_STRUCT_TIMESPEC is present in the generated Mesa compile commands."
 
       - name: Show configured build summary
         run: |
