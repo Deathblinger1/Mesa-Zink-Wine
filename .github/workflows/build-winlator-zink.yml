@@ -1,5 +1,5 @@
 
-name: Build glibc ARM64 Zink for Winlator
+name: Build Mesa Zink for Winlator 11.2
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Mesa Zink for Winlator 11.2
+    name: Build glibc ARM64 Zink
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -31,19 +31,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Ubuntu ARM64 packages are hosted on ports.ubuntu.com.
-      - name: Configure ARM64 repositories and install dependencies
+      - name: Configure ARM64 repositories and dependencies
         shell: bash
         run: |
           set -euxo pipefail
 
           sudo dpkg --add-architecture arm64
 
+          # Keep the normal Ubuntu repositories AMD64-only.
           if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
             sudo sed -i '/^URIs:/a Architectures: amd64' \
               /etc/apt/sources.list.d/ubuntu.sources
           fi
 
+          # Ubuntu ARM64 packages use ports.ubuntu.com.
           sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources > /dev/null <<'EOF'
           Types: deb
           URIs: https://ports.ubuntu.com/ubuntu-ports
@@ -90,10 +91,10 @@ jobs:
             libelf-dev:arm64 \
             file zip
 
-          echo "=== Architectures ==="
+          echo "=== Foreign architecture ==="
           dpkg --print-foreign-architectures
 
-          echo "=== Cross compiler ==="
+          echo "=== ARM64 compiler ==="
           aarch64-linux-gnu-gcc --version
 
       - name: Install Meson and Ninja
@@ -154,8 +155,13 @@ jobs:
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
 
+          echo "=== libdrm ==="
           pkg-config --modversion libdrm
+
+          echo "=== Vulkan ==="
           pkg-config --modversion vulkan
+
+          echo "=== X11 ==="
           pkg-config --modversion x11
 
       - name: Download Mesa source
@@ -223,11 +229,12 @@ jobs:
             meson install -C "$BUILD_DIR"
 
           echo "=== Installed Mesa files ==="
+
           find "$PACKAGE_DIR/rootfs" \
             \( -type f -o -type l \) -print
 
-      # Bundle XCB and related runtime packages, not just development files.
-      - name: Bundle ARM64 runtime dependencies
+      # Download and bundle the X11/XCB ARM64 runtime packages.
+      - name: Bundle ARM64 X11 and XCB runtime dependencies
         shell: bash
         run: |
           set -euxo pipefail
@@ -249,11 +256,20 @@ jobs:
             libxcb-shape0:arm64 \
             libxshmfence1:arm64 \
             libxau6:arm64 \
-            libxdmcp6:arm64
+            libxdmcp6:arm64 \
+            libx11-6:arm64 \
+            libxext6:arm64 \
+            libx11-xcb1:arm64 \
+            libxrender1:arm64 \
+            libxfixes3:arm64 \
+            libxrandr2:arm64 \
+            libxdamage1:arm64 \
+            libxxf86vm1:arm64 \
+            libxinerama1:arm64
 
           cd ..
 
-          echo "=== Downloaded runtime packages ==="
+          echo "=== Downloaded packages ==="
           ls -lh runtime-debs/
 
           for deb in runtime-debs/*.deb; do
@@ -263,6 +279,7 @@ jobs:
           DEST="$PACKAGE_DIR/rootfs/usr/lib"
           mkdir -p "$DEST"
 
+          # Copy ARM64 shared libraries and their symlinks.
           for DIR in \
             runtime-extracted/usr/lib/aarch64-linux-gnu \
             runtime-extracted/lib/aarch64-linux-gnu
@@ -272,7 +289,7 @@ jobs:
             fi
           done
 
-          echo "=== Bundled XCB libraries ==="
+          echo "=== Bundled runtime libraries ==="
 
           for LIB in \
             libxcb.so.1 \
@@ -287,7 +304,16 @@ jobs:
             libxcb-shape.so.0 \
             libxshmfence.so.1 \
             libXau.so.6 \
-            libXdmcp.so.6
+            libXdmcp.so.6 \
+            libX11.so.6 \
+            libXext.so.6 \
+            libX11-xcb.so.1 \
+            libXrender.so.1 \
+            libXfixes.so.3 \
+            libXrandr.so.2 \
+            libXdamage.so.1 \
+            libXxf86vm.so.1 \
+            libXinerama.so.1
           do
             FOUND=$(find "$DEST" \
               \( -type f -o -type l \) \
@@ -298,18 +324,22 @@ jobs:
               exit 1
             fi
 
+            if [ ! -e "$FOUND" ]; then
+              echo "::error::Dangling library symlink: $FOUND"
+              exit 1
+            fi
+
             echo "[OK] $LIB"
           done
 
-      - name: Validate ARM64 libraries and dependencies
+      - name: Validate ARM64 libraries and runtime dependencies
         shell: bash
         run: |
           set -euo pipefail
 
           ROOT="$PACKAGE_DIR/rootfs"
-          LIBDIR="$ROOT/usr/lib"
 
-          echo "=== Validate ARM64 ELF files ==="
+          echo "=== Validate ARM64 shared objects ==="
 
           mapfile -d '' libraries < <(
             find "$ROOT" -type f \
@@ -322,7 +352,7 @@ jobs:
           fi
 
           for library in "${libraries[@]}"; do
-            echo "Checking $library"
+            echo "Checking: $library"
 
             file "$library"
 
@@ -350,7 +380,15 @@ jobs:
             libXdmcp.so.6 \
             libX11.so.6 \
             libXext.so.6 \
+            libX11-xcb.so.1 \
+            libXrender.so.1 \
+            libXfixes.so.3 \
+            libXrandr.so.2 \
+            libXdamage.so.1 \
+            libXxf86vm.so.1 \
+            libXinerama.so.1 \
             libdrm.so.2 \
+            libexpat.so.1 \
             libz.so.1 \
             libzstd.so.1 \
             libstdc++.so.6 \
@@ -368,6 +406,11 @@ jobs:
               exit 1
             fi
 
+            if [ ! -e "$FOUND" ]; then
+              echo "::error::Dangling library symlink: $FOUND"
+              exit 1
+            fi
+
             echo "[OK] $LIB"
           done
 
@@ -382,14 +425,15 @@ jobs:
 
           echo "=== Check Gallium output ==="
 
-          if ! find "$LIBDIR" -name 'libgallium*.so' -print -quit | grep -q .; then
+          if ! find "$ROOT/usr/lib" \
+            -name 'libgallium*.so' -print -quit | grep -q .; then
             echo "::error::Gallium shared library not found."
             exit 1
           fi
 
           echo "=== Validation passed ==="
 
-      - name: Collect build metadata
+      - name: Collect build metadata and ELF dependencies
         shell: bash
         run: |
           set -euxo pipefail
@@ -441,14 +485,14 @@ jobs:
           This is not a verified Winlator installer.
 
           Do not overwrite existing graphics libraries until
-          runtime dependencies, GLX loading, and Vulkan integration
+          runtime dependencies, GLX loading and Vulkan integration
           have been verified on the device.
 
           This package does not include or replace Turnip or
           the Android system Vulkan driver.
           EOF
 
-      - name: Create ZIP package
+      - name: Create and verify ZIP package
         shell: bash
         run: |
           set -euxo pipefail
