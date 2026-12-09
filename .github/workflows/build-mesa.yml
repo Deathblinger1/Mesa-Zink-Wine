@@ -1,81 +1,153 @@
-
 name: Build Mesa Zink - Android ARM64
 
 on:
   workflow_dispatch:
     inputs:
       mesa_ref:
-        description: "Mesa Git tag or branch"
+        description: "Mesa tag, branch, or commit"
         required: true
         default: "mesa-26.2.8"
 
 permissions:
   contents: read
 
+concurrency:
+  group: mesa-zink-android-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Compile Mesa Zink for Adreno 810
+    name: Build Android ARM64 Zink for Adreno 810
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     env:
       MESA_REF: ${{ inputs.mesa_ref }}
       ANDROID_API: "29"
+      ANDROID_ABI: "arm64-v8a"
+      BUILD_DIR: build-android-aarch64
+      PACKAGE_DIR: package
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install host build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             git curl ca-certificates \
-            python3 python3-pip \
-            meson ninja-build pkg-config \
-            flex bison glslang-tools \
-            zlib1g-dev libexpat1-dev \
-            libzstd-dev libelf-dev
+            build-essential pkg-config \
+            python3 python3-venv python3-pip \
+            flex bison glslang-tools spirv-tools \
+            zlib1g-dev libexpat1-dev libzstd-dev \
+            libelf-dev libxml2-utils file zip
+
+      - name: Install Meson and Python build modules
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mesa-venv"
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade pip wheel
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install \
+            "meson>=1.4.0,<2" \
+            ninja \
+            mako \
+            packaging \
+            pyyaml \
+            ply \
+            jinja2
+          echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/mesa-venv/bin/meson" --version
+          "$RUNNER_TEMP/mesa-venv/bin/python" -c \
+            "import mako, packaging, yaml, ply, jinja2; print('Python build modules OK')"
 
       - name: Install Android NDK
         uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r29
+          ndk-version: r27c
           add-to-path: false
 
-      - name: Configure NDK
+      - name: Validate Android NDK
+        shell: bash
         run: |
           NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-          if [ -z "$NDK" ]; then
-            echo "NDK path not found"
+          if [[ -z "$NDK" || ! -d "$NDK" ]]; then
+            echo "::error::Android NDK path was not exported by setup-ndk"
+            env | sort | grep -i ndk || true
             exit 1
           fi
-          echo "NDK=$NDK" >> "$GITHUB_ENV"
 
-      - name: Download Mesa
-        run: |
-          git clone \
-            --depth 1 \
-            --branch "$MESA_REF" \
-            https://gitlab.freedesktop.org/mesa/mesa.git \
-            mesa
-
-          git -C mesa rev-parse HEAD \
-            > mesa-commit.txt
-
-      - name: Create Android ARM64 cross file
-        run: |
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
+          CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
 
+          test -x "$CC"
+          test -x "$CXX"
+          test -x "$TOOLCHAIN/bin/llvm-ar"
+          test -x "$TOOLCHAIN/bin/llvm-strip"
+
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+          "$CC" --version
+          find "$NDK" -path '*aarch64-linux-android*' -name 'libvulkan.so' -print
+
+      - name: Expose Android NDK Vulkan headers and stub library
+        shell: bash
+        run: |
+          SYSROOT="$ANDROID_TOOLCHAIN/sysroot"
+          VULKAN_INCLUDE="$SYSROOT/usr/include"
+          VULKAN_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API"
+
+          if [[ ! -f "$VULKAN_LIBDIR/libvulkan.so" ]]; then
+            VULKAN_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-android"
+          fi
+
+          if [[ ! -f "$VULKAN_LIBDIR/libvulkan.so" ]]; then
+            echo "::error::NDK Vulkan stub library not found for arm64"
+            find "$SYSROOT/usr/lib" -name 'libvulkan.so' -print || true
+            exit 1
+          fi
+
+          test -f "$VULKAN_INCLUDE/vulkan/vulkan.h"
+
+          mkdir -p "$RUNNER_TEMP/android-pkgconfig"
+          cat > "$RUNNER_TEMP/android-pkgconfig/vulkan.pc" <<EOF
+          prefix=$SYSROOT/usr
+          includedir=\${prefix}/include
+          libdir=$VULKAN_LIBDIR
+
+          Name: Vulkan
+          Description: Android NDK Vulkan headers and system stub
+          Version: 1.0.0
+          Libs: -L\${libdir} -lvulkan
+          Cflags: -I\${includedir}
+          EOF
+
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/android-pkgconfig" >> "$GITHUB_ENV"
+          echo "NDK Vulkan stub: $VULKAN_LIBDIR/libvulkan.so"
+          cat "$RUNNER_TEMP/android-pkgconfig/vulkan.pc"
+
+      - name: Fetch Mesa source
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$MESA_REF" \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          git -C mesa rev-parse HEAD | tee mesa-commit.txt
+
+      - name: Create Android ARM64 Meson cross file
+        shell: bash
+        run: |
           cat > android-aarch64.ini <<EOF
           [constants]
-          ndk_path = '$NDK'
+          toolchain = '$ANDROID_TOOLCHAIN'
 
           [binaries]
-          ar = ndk_path / 'toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android-ar'
-          c = ndk_path / 'toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang'
-          cpp = ndk_path / 'toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang++'
-          strip = ndk_path / 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+          c = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang++'
+          ar = toolchain / 'bin/llvm-ar'
+          strip = toolchain / 'bin/llvm-strip'
+          ranlib = toolchain / 'bin/llvm-ranlib'
+          pkg-config = '/usr/bin/pkg-config'
 
           [host_machine]
           system = 'android'
@@ -87,72 +159,116 @@ jobs:
           needs_exe_wrapper = true
           EOF
 
+          cat android-aarch64.ini
+
       - name: Configure Mesa Zink
+        shell: bash
         run: |
-          meson setup build mesa \
+          meson setup "$BUILD_DIR" mesa \
             --cross-file android-aarch64.ini \
             --prefix=/usr \
+            --libdir=lib \
             --buildtype=release \
             --strip \
             -Dplatforms=android \
-            -Dplatform-sdk-version=29 \
+            -Dplatform-sdk-version="$ANDROID_API" \
             -Dandroid-stub=true \
             -Dandroid-libbacktrace=disabled \
-            -Dgallium-drivers=zink \
-            -Dvulkan-drivers=[] \
-            -Dglx=disabled \
             -Degl=enabled \
             -Degl-native-platform=android \
+            -Dglx=disabled \
             -Dopengl=true \
             -Dgles1=disabled \
             -Dgles2=disabled \
+            -Dshared-glapi=enabled \
+            -Dgallium-drivers=zink \
+            -Dvulkan-drivers=[] \
             -Dllvm=disabled \
             -Dgbm=disabled \
-            -Dshared-glapi=enabled \
             -Dbuild-tests=false
+
+      - name: Show configured build summary
+        run: |
+          meson configure "$BUILD_DIR" | tee meson-configure-summary.txt
+          grep -Ei 'gallium-drivers|vulkan-drivers|platforms|egl |egl-native-platform|opengl' \
+            meson-configure-summary.txt || true
 
       - name: Compile Mesa
         run: |
-          ninja -C build -j2
+          meson compile -C "$BUILD_DIR" -j 4
 
-      - name: Install compiled libraries
+      - name: Install into package staging directory
         run: |
-          mkdir -p package/root
-          DESTDIR="$PWD/package/root" \
-            meson install -C build
+          mkdir -p "$PACKAGE_DIR/rootfs" "$PACKAGE_DIR/metadata"
+          DESTDIR="$PWD/$PACKAGE_DIR/rootfs" \
+            meson install -C "$BUILD_DIR"
 
-      - name: Collect build information
+      - name: Collect build metadata and checksums
+        if: success()
+        shell: bash
         run: |
-          mkdir -p package/metadata
-
-          cp mesa-commit.txt package/metadata/
-
-          meson configure build \
-            > package/metadata/meson-config.txt
+          cp mesa-commit.txt "$PACKAGE_DIR/metadata/"
+          cp android-aarch64.ini "$PACKAGE_DIR/metadata/"
+          cp meson-configure-summary.txt "$PACKAGE_DIR/metadata/"
 
           {
-            echo "Target: Android ARM64"
-            echo "GPU: Qualcomm Adreno 810"
-            echo "Driver: Zink"
-            echo "Vulkan driver: Existing device driver"
             echo "Mesa ref: $MESA_REF"
+            echo "Mesa commit: $(cat mesa-commit.txt)"
+            echo "Android NDK: r27c"
             echo "Android API: $ANDROID_API"
-            echo "Build date: $(date -u)"
-          } > package/metadata/build-info.txt
+            echo "ABI: $ANDROID_ABI"
+            echo "GPU target: Qualcomm Adreno 810"
+            echo "Gallium driver: Zink"
+            echo "EGL platform: Android"
+            echo "Vulkan driver: supplied by Android device; not bundled"
+            echo "Built at UTC: $(date -u +%FT%TZ)"
+          } > "$PACKAGE_DIR/metadata/build-info.txt"
 
-          find package/root -type f \
-            -exec file {} \; \
-            > package/metadata/file-types.txt
+          find "$PACKAGE_DIR/rootfs" -type f -print0 \
+            | sort -z \
+            | xargs -0 -r sha256sum \
+            > "$PACKAGE_DIR/metadata/SHA256SUMS"
 
-      - name: Package artifact
+          find "$PACKAGE_DIR/rootfs" -type f -exec file {} \; \
+            > "$PACKAGE_DIR/metadata/file-types.txt"
+
+          cat > "$PACKAGE_DIR/INSTALLATION-WARNING.txt" <<'EOF'
+          EXPERIMENTAL ANDROID ARM64 MESA ZINK BUILD
+
+          This archive is a build output, not a verified Winlator installer.
+          Do not copy these libraries into a Wine prefix.
+          Do not overwrite Winlator graphics-driver files until the exact
+          Winlator 11.2 Legacy loader layout, ABI, dependencies, and runtime
+          loading behavior have been checked on the target phone.
+
+          The device's existing Vulkan implementation is expected to provide
+          Vulkan. This package does not include or replace Turnip.
+          EOF
+
+      - name: Create ZIP artifact
+        if: success()
         run: |
-          cd package
-          zip -r ../Mesa-Zink-Winlator-A810.zip .
+          cd "$PACKAGE_DIR"
+          zip -qr ../Mesa-Zink-Winlator-A810-Android-ARM64.zip .
 
-      - name: Upload artifact
+      - name: Upload Mesa Zink package
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Mesa-Zink-Winlator-A810
-          path: Mesa-Zink-Winlator-A810.zip
+          name: Mesa-Zink-Winlator-A810-Android-ARM64
+          path: Mesa-Zink-Winlator-A810-Android-ARM64.zip
+          if-no-files-found: error
           retention-days: 14
-          
+
+      - name: Upload diagnostic logs (including failed builds)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-zink-build-diagnostics
+          path: |
+            build-android-aarch64/meson-logs/
+            android-aarch64.ini
+            mesa-commit.txt
+            meson-configure-summary.txt
+          if-no-files-found: warn
+          retention-days: 14
