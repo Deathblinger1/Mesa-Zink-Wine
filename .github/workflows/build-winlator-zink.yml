@@ -219,7 +219,6 @@ jobs:
           find "$PACKAGE_DIR/rootfs" \
             \( -type f -o -type l \) -print
 
-      # Bundle the runtime packages required by Mesa's X11/GLX stack.
       - name: Bundle ARM64 runtime dependencies
         shell: bash
         run: |
@@ -257,11 +256,11 @@ jobs:
             libexpat1:arm64 \
             zlib1g:arm64 \
             libzstd1:arm64 \
-            libelf1:arm64
+            libelf1t64:arm64
 
           cd ..
 
-          echo "=== Downloaded ARM64 runtime packages ==="
+          echo "=== Downloaded ARM64 packages ==="
           ls -lh runtime-debs/
 
           for deb in runtime-debs/*.deb; do
@@ -271,7 +270,6 @@ jobs:
           DEST="$PACKAGE_DIR/rootfs/usr/lib"
           mkdir -p "$DEST"
 
-          # Copy both normal and multiarch library directories.
           for DIR in \
             runtime-extracted/usr/lib/aarch64-linux-gnu \
             runtime-extracted/lib/aarch64-linux-gnu \
@@ -295,9 +293,7 @@ jobs:
           set -euo pipefail
 
           ROOT="$PACKAGE_DIR/rootfs"
-          LIBDIR="$ROOT/usr/lib"
 
-          # These libraries are expected inside this package.
           REQUIRED_LIBRARIES=(
             libxcb.so.1
             libxcb-glx.so.0
@@ -332,16 +328,9 @@ jobs:
           echo "=== Validate required runtime libraries ==="
 
           for LIB in "${REQUIRED_LIBRARIES[@]}"; do
-            FOUND=""
-
-            while IFS= read -r -d '' candidate; do
-              FOUND="$candidate"
-              break
-            done < <(
-              find "$ROOT" \
-                \( -type f -o -type l \) \
-                -name "$LIB" -print0
-            )
+            FOUND=$(find "$ROOT" \
+              \( -type f -o -type l \) \
+              -name "$LIB" -print -quit)
 
             if [ -z "$FOUND" ]; then
               echo "::error::Missing runtime library: $LIB"
@@ -379,13 +368,13 @@ jobs:
 
           echo "=== Check Gallium output ==="
 
-          if ! find "$LIBDIR" \
+          if ! find "$ROOT/usr/lib" \
             -name 'libgallium*.so' -print -quit | grep -q .; then
             echo "::error::Gallium shared library not found."
             exit 1
           fi
 
-          echo "=== Runtime library validation passed ==="
+          echo "=== Runtime validation passed ==="
 
       - name: Collect ELF dependency diagnostics
         shell: bash
@@ -438,15 +427,12 @@ jobs:
 
           This is not a verified Winlator installer.
 
-          The package contains ARM64 Mesa and selected runtime libraries.
-          Winlator must provide a compatible glibc runtime and X11/GLX
-          environment.
+          Do not overwrite existing graphics libraries until
+          runtime dependencies, GLX loading and Vulkan integration
+          have been verified.
 
-          Do not overwrite existing graphics libraries until the
-          runtime dependencies and Vulkan integration are verified.
-
-          This package does not include or replace Turnip or the
-          Android system Vulkan driver.
+          This package does not include or replace Turnip or
+          the Android system Vulkan driver.
           EOF
 
       - name: Create and verify ZIP package
