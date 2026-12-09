@@ -1,5 +1,5 @@
 
-name: Build Winlator 11.2 Zink - Linux ARM64
+name: Build glibc ARM64 Zink for Winlator
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build glibc ARM64 Zink for Winlator
+    name: Build Winlator 11.2 Zink ARM64
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -31,12 +31,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # FIX: Ubuntu ARM64 packages are hosted on ports.ubuntu.com.
       - name: Enable ARM64 packages and install dependencies
         shell: bash
         run: |
           set -euxo pipefail
 
           sudo dpkg --add-architecture arm64
+
+          # Restrict existing Ubuntu repositories to AMD64.
+          sudo sed -i '/^URIs:/a Architectures: amd64' \
+            /etc/apt/sources.list.d/ubuntu.sources
+
+          # Add the correct ARM64 repositories.
+          sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources > /dev/null <<'EOF'
+          Types: deb
+          URIs: https://ports.ubuntu.com/ubuntu-ports
+          Suites: noble noble-updates noble-backports noble-security
+          Components: main restricted universe multiverse
+          Architectures: arm64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+
           sudo apt-get update
 
           sudo apt-get install -y \
@@ -70,24 +86,38 @@ jobs:
             libelf-dev:arm64 \
             file zip
 
+          echo "=== ARM64 package architecture ==="
+          dpkg --print-foreign-architectures
+
+          echo "=== Cross compiler ==="
+          aarch64-linux-gnu-gcc --version
+
       - name: Install Meson and Ninja
         shell: bash
         run: |
           set -euxo pipefail
 
           python3 -m venv "$RUNNER_TEMP/mesa-venv"
-          "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade pip wheel
+
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade \
+            pip wheel
+
           "$RUNNER_TEMP/mesa-venv/bin/pip" install \
-            "meson>=1.4.0,<2" ninja mako packaging pyyaml ply jinja2
+            "meson>=1.4.0,<2" \
+            ninja \
+            mako \
+            packaging \
+            pyyaml \
+            ply \
+            jinja2
 
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
-          meson --version
-          ninja --version
-
-      - name: Create Linux ARM64 cross file
+      - name: Create ARM64 cross compilation configuration
         shell: bash
         run: |
+          set -euxo pipefail
+
           cat > aarch64-linux.ini <<'EOF'
           [binaries]
           c = '/usr/bin/aarch64-linux-gnu-gcc'
@@ -109,7 +139,7 @@ jobs:
 
           cat aarch64-linux.ini
 
-      - name: Configure target dependency lookup
+      - name: Configure ARM64 dependency lookup
         shell: bash
         run: |
           set -euxo pipefail
@@ -120,9 +150,18 @@ jobs:
           export PKG_CONFIG_PATH=""
           export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
 
+          echo "=== libdrm ==="
           pkg-config --modversion libdrm
+          pkg-config --cflags --libs libdrm
+
+          echo "=== Vulkan ==="
           pkg-config --modversion vulkan
+
+          echo "=== X11 ==="
           pkg-config --modversion x11
+
+          echo "=== ARM64 linker ==="
+          aarch64-linux-gnu-gcc -print-sysroot
 
       - name: Fetch Mesa source
         shell: bash
@@ -134,7 +173,7 @@ jobs:
 
           git -C mesa rev-parse HEAD | tee mesa-commit.txt
 
-      - name: Configure Mesa Zink for Winlator
+      - name: Configure Mesa for Winlator Zink
         shell: bash
         run: |
           set -euxo pipefail
@@ -156,8 +195,6 @@ jobs:
             -Dvulkan-drivers=[] \
             -Dllvm=disabled \
             -Dgbm=disabled \
-            -Dzstd=disabled \
-            -Dxlib-lease=disabled \
             -Dbuild-tests=false \
             -Db_lto=false
 
@@ -166,19 +203,21 @@ jobs:
         run: |
           set -euxo pipefail
 
-          meson configure "$BUILD_DIR" | tee meson-configure-summary.txt
+          meson configure "$BUILD_DIR" \
+            | tee meson-configure-summary.txt
 
           grep -Ei \
             'gallium-drivers|vulkan-drivers|platforms|glx|egl|opengl|glvnd' \
             meson-configure-summary.txt
 
-      - name: Compile Mesa Zink
+      - name: Compile Mesa
         shell: bash
         run: |
           set -euxo pipefail
+
           meson compile -C "$BUILD_DIR" -j 4
 
-      - name: Install Mesa into package
+      - name: Install Mesa libraries
         shell: bash
         run: |
           set -euxo pipefail
@@ -188,9 +227,10 @@ jobs:
           DESTDIR="$PWD/$PACKAGE_DIR/rootfs" \
             meson install -C "$BUILD_DIR"
 
+          echo "=== Installed files ==="
           find "$PACKAGE_DIR/rootfs" -type f -o -type l
 
-      - name: Validate ARM64 libraries and Zink output
+      - name: Validate ARM64 libraries
         shell: bash
         run: |
           set -euo pipefail
@@ -201,28 +241,33 @@ jobs:
           )
 
           if (( ${#libraries[@]} == 0 )); then
-            echo "::error::No Mesa shared libraries were installed"
+            echo "::error::No shared libraries were installed."
             exit 1
           fi
 
           for library in "${libraries[@]}"; do
+            echo "Checking: $library"
+
             file "$library"
 
-            readelf -h "$library" | grep -q 'AArch64' || {
-              echo "::error::Non-AArch64 library: $library"
+            if ! readelf -h "$library" | grep -q 'AArch64'; then
+              echo "::error::Unexpected architecture: $library"
               exit 1
-            }
+            fi
           done
 
+          echo "=== Zink output ==="
+
+          find "$PACKAGE_DIR/rootfs" -iname '*zink*' -print
+
           if ! find "$PACKAGE_DIR/rootfs" -iname '*zink*' | grep -q .; then
-            echo "::error::No Zink-named output found. Inspecting installed files:"
-            find "$PACKAGE_DIR/rootfs" -type f -print
+            echo "::error::No Zink-named output found."
             exit 1
           fi
 
           echo "ARM64 library validation passed."
 
-      - name: Collect metadata and checksums
+      - name: Collect build metadata
         shell: bash
         run: |
           set -euxo pipefail
@@ -233,51 +278,55 @@ jobs:
           cp aarch64-linux.ini "$PACKAGE_DIR/metadata/"
           cp meson-configure-summary.txt "$PACKAGE_DIR/metadata/"
 
+          cat > "$PACKAGE_DIR/metadata/build-info.txt" <<EOF
+          Mesa ref: $MESA_REF
+          Mesa commit: $(cat mesa-commit.txt)
+          Target: Linux AArch64
+          Runtime ABI: glibc
+          Architecture: ARM64
+          Gallium driver: Zink
+          OpenGL: enabled
+          GLX: DRI
+          Platform: X11
+          EGL: disabled
+          Vulkan driver: supplied by Android/Winlator
+          Build date UTC: $(date -u +%FT%TZ)
+          EOF
+
           {
-            echo "Mesa ref: $MESA_REF"
-            echo "Mesa commit: $(cat mesa-commit.txt)"
-            echo "Target: Linux AArch64"
-            echo "Runtime ABI: glibc"
-            echo "Architecture: arm64"
-            echo "Gallium: Zink"
-            echo "OpenGL: enabled"
-            echo "GLX: DRI"
-            echo "Platform: X11"
-            echo "EGL: disabled"
-            echo "Vulkan: supplied by Winlator/device"
-            echo "Vulkan driver: not bundled"
-            echo "Build date UTC: $(date -u +%FT%TZ)"
-          } > "$PACKAGE_DIR/metadata/build-info.txt"
+            find "$PACKAGE_DIR/rootfs" -type f \
+              \( -name '*.so' -o -name '*.so.*' \) \
+              -exec file {} \;
+          } > "$PACKAGE_DIR/metadata/file-types.txt"
 
           find "$PACKAGE_DIR" -type f \
             ! -name SHA256SUMS \
             -print0 | sort -z | xargs -0 sha256sum \
             > "$PACKAGE_DIR/metadata/SHA256SUMS"
 
-          find "$PACKAGE_DIR/rootfs" -type f \
-            \( -name '*.so' -o -name '*.so.*' \) \
-            -exec file {} \; \
-            > "$PACKAGE_DIR/metadata/file-types.txt"
-
           cat > "$PACKAGE_DIR/INSTALLATION-WARNING.txt" <<'EOF'
-          EXPERIMENTAL WINLATOR 11.2 GLIBC ZINK BUILD
+          EXPERIMENTAL WINLATOR 11.2 ZINK BUILD
 
           This is a build artifact, not a verified Winlator installer.
 
           Do not overwrite existing Winlator graphics libraries yet.
-          First inspect the installed library layout, ELF dependencies,
-          GLX loading behavior, and compatibility with the original
-          Winlator 11.2 Zink package.
 
-          This package does not include or replace Turnip or the
-          Android system Vulkan driver.
+          Inspect library layout, ELF dependencies, GLX loading behavior,
+          and compatibility with the original Winlator Zink package first.
+
+          This package does not include or replace Turnip or the Android
+          system Vulkan driver.
           EOF
 
-      - name: Create package ZIP
+      - name: Create ZIP package
         shell: bash
         run: |
+          set -euxo pipefail
+
           cd "$PACKAGE_DIR"
-          zip -qr ../Mesa-Zink-Winlator-11.2-ARM64-GLIBC.zip .
+
+          zip -qr \
+            ../Mesa-Zink-Winlator-11.2-ARM64-GLIBC.zip .
 
       - name: Upload Winlator Zink artifact
         uses: actions/upload-artifact@v4
