@@ -1,0 +1,13 @@
+EXPERIMENTAL BUILD PACKAGE — NOT A ONE-CLICK WINLATOR INSTALLER
+
+This initial build is for inspection and compatibility testing only.
+
+Do not copy these libraries into a Wine prefix. Do not overwrite Winlator driver files yet.
+
+Before installation can be made safe, confirm:
+1. The exact Winlator 11.2 Legacy Zink/graphics driver directory layout.
+2. Whether that Winlator build loads Mesa from Android/Bionic host libraries or from a packaged runtime.
+3. Required SONAMEs, exported symbols, Vulkan loader path, and Android API level.
+4. Runtime loading and OpenGL smoke tests on the target Nothing Phone 3a.
+
+Keep the existing Turnip driver unchanged. This package does not include Turnip.
