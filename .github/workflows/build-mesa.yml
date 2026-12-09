@@ -101,7 +101,8 @@ jobs:
             -Dgallium-drivers=zink \
             -Dvulkan-drivers=[] \
             -Dglx=disabled \
-            -Degl=disabled \
+            -Degl=enabled \
+            -Degl-native-platform=android \
             -Dopengl=true \
             -Dgles1=disabled \
             -Dgles2=disabled \
