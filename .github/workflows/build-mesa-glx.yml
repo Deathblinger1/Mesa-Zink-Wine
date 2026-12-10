@@ -1,0 +1,437 @@
+
+name: Build Mesa Zink GLX - Winlator ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Mesa tag, branch, or commit"
+        required: true
+        default: "mesa-26.2.8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mesa-zink-glx-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Mesa 26.2.8 Zink GLX for Winlator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      MESA_REF: ${{ inputs.mesa_ref }}
+      ANDROID_API: "35"
+      ANDROID_ABI: "arm64-v8a"
+      PREFIX: ${{ runner.temp }}/android-arm64
+      BUILD_DIR: build-mesa
+      PACKAGE_DIR: package
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl wget ca-certificates \
+            build-essential pkg-config \
+            python3 python3-pip python3-venv \
+            flex bison gettext \
+            autoconf automake libtool \
+            autopoint m4 make \
+            glslang-tools spirv-tools \
+            zlib1g-dev libexpat1-dev \
+            libxml2-utils libelf-dev \
+            file zip patchelf
+
+      - name: Install Meson and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mesa-venv"
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install \
+            --upgrade pip wheel
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install \
+            "meson>=1.4,<2" ninja mako packaging pyyaml ply jinja2
+          echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android NDK r29
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          add-to-path: false
+
+      - name: Configure Android cross compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          test -d "$NDK"
+
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+
+          test -x "$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
+          test -x "$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
+
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+
+          mkdir -p "$PREFIX"
+
+      - name: Create Android Bionic cross file
+        shell: bash
+        run: |
+          cat > android-aarch64.ini <<EOF
+          [constants]
+          tc = '$TOOLCHAIN'
+
+          [binaries]
+          c = tc / 'bin/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = tc / 'bin/aarch64-linux-android${ANDROID_API}-clang++'
+          ar = tc / 'bin/llvm-ar'
+          strip = tc / 'bin/llvm-strip'
+          ranlib = tc / 'bin/llvm-ranlib'
+          nm = tc / 'bin/llvm-nm'
+          pkg-config = '/usr/bin/pkg-config'
+
+          [host_machine]
+          system = 'linux'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+
+          [properties]
+          needs_exe_wrapper = true
+          EOF
+
+      - name: Configure cross pkg-config
+        shell: bash
+        run: |
+          mkdir -p "$PREFIX/lib/pkgconfig"
+
+          {
+            echo "PKG_CONFIG_PATH="
+            echo "PKG_CONFIG_SYSROOT_DIR="
+            echo "PKG_CONFIG_LIBDIR=$PREFIX/lib/pkgconfig"
+          } >> "$GITHUB_ENV"
+
+      # X11/XCB dependencies must be built for Bionic.
+      # Host Ubuntu libraries must never be used as target libraries.
+
+      - name: Fetch X11 dependency sources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p sources
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/proto/xorgproto.git \
+            sources/xorgproto
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libxau.git \
+            sources/libXau
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libxdmcp.git \
+            sources/libXdmcp
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/proto/xcb-proto.git \
+            sources/xcb-proto
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libxcb.git \
+            sources/libxcb
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/xtrans.git \
+            sources/xtrans
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libx11.git \
+            sources/libX11
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libxext.git \
+            sources/libXext
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libxfixes.git \
+            sources/libXfixes
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/libxxf86vm.git \
+            sources/libXxf86vm
+
+          git clone --depth 1 \
+            https://gitlab.freedesktop.org/xorg/lib/xshmfence.git \
+            sources/xshmfence
+
+      - name: Build X11 protocol headers
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          meson setup build-xorgproto sources/xorgproto \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            --buildtype=release
+
+          meson compile -C build-xorgproto
+          meson install -C build-xorgproto
+
+      - name: Build Xau and Xdmcp
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for name in libXau libXdmcp; do
+            cd "$GITHUB_WORKSPACE/sources/$name"
+
+            ./autogen.sh \
+              --host=aarch64-linux-android \
+              --prefix="$PREFIX" \
+              --enable-shared \
+              --disable-static
+
+            make -j4
+            make install
+          done
+
+      - name: Build XCB protocol definitions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd sources/xcb-proto
+          ./autogen.sh --prefix="$PREFIX"
+          make install
+
+      - name: Build XCB
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd sources/libxcb
+
+          ./autogen.sh \
+            --host=aarch64-linux-android \
+            --prefix="$PREFIX" \
+            --enable-shared \
+            --disable-static \
+            --disable-devel-docs
+
+          make -j4
+          make install
+
+      - name: Build X11 libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for name in xtrans libX11 libXext libXfixes libXxf86vm xshmfence; do
+            cd "$GITHUB_WORKSPACE/sources/$name"
+
+            ./autogen.sh \
+              --host=aarch64-linux-android \
+              --prefix="$PREFIX" \
+              --enable-shared \
+              --disable-static
+
+            make -j4
+            make install
+          done
+
+      - name: Build libdrm
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -L --retry 4 \
+            -o libdrm.tar.xz \
+            https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz
+
+          tar -xf libdrm.tar.xz
+
+          meson setup build-libdrm libdrm-2.4.134 \
+            --cross-file android-aarch64.ini \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            --buildtype=release \
+            -Dvc4=disabled \
+            -Dfreedreno=disabled \
+            -Detnaviv=disabled \
+            -Dnouveau=disabled \
+            -Dintel=disabled \
+            -Damdgpu=disabled \
+            -Dradeon=disabled \
+            -Dvmwgfx=disabled \
+            -Dtests=false \
+            -Dman-pages=disabled
+
+          meson compile -C build-libdrm -j4
+          meson install -C build-libdrm
+
+      - name: Fetch Mesa
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$MESA_REF" \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
+
+          git -C mesa rev-parse HEAD | tee mesa-commit.txt
+
+      - name: Validate target dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for p in \
+            x11 xcb xcb-glx xcb-dri3 \
+            xcb-present xcb-sync xcb-xfixes \
+            xcb-shm x11-xcb xext xxf86vm \
+            xfixes xshmfence libdrm
+          do
+            echo "=== $p ==="
+            pkg-config --modversion "$p"
+          done
+
+      - name: Configure Mesa GLX Zink
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          meson setup "$BUILD_DIR" mesa \
+            --cross-file android-aarch64.ini \
+            --prefix=/usr \
+            --libdir=lib \
+            --buildtype=release \
+            --strip \
+            -Dplatforms=x11 \
+            -Dglx=dri \
+            -Dglvnd=false \
+            -Dopengl=true \
+            -Degl=disabled \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
+            -Dshared-glapi=enabled \
+            -Dgallium-drivers=zink \
+            -Dvulkan-drivers=[] \
+            -Dllvm=disabled \
+            -Dgbm=disabled \
+            -Dzstd=disabled \
+            -Dxlib-lease=disabled \
+            -Dbuild-tests=false \
+            -Db_lto=false
+
+      - name: Verify GLX and Zink configuration
+        shell: bash
+        run: |
+          meson configure "$BUILD_DIR" \
+            | tee meson-configure-summary.txt
+
+          grep -Ei \
+            'platforms|glx|glvnd|gallium-drivers|shared-glapi|opengl' \
+            meson-configure-summary.txt
+
+      - name: Compile Mesa
+        run: |
+          meson compile -C "$BUILD_DIR" -j4
+
+      - name: Install Mesa package
+        shell: bash
+        run: |
+          mkdir -p \
+            "$PACKAGE_DIR/rootfs" \
+            "$PACKAGE_DIR/runtime/lib" \
+            "$PACKAGE_DIR/metadata"
+
+          DESTDIR="$PWD/$PACKAGE_DIR/rootfs" \
+            meson install -C "$BUILD_DIR"
+
+      - name: Collect runtime dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for f in "$PREFIX"/lib/*.so*; do
+            [ -f "$f" ] || continue
+            cp -a "$f" "$PACKAGE_DIR/runtime/lib/"
+          done
+
+          find "$PACKAGE_DIR" -type f -print
+
+      - name: Validate ARM64 binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          READelf="$TOOLCHAIN/bin/llvm-readelf"
+
+          find "$PACKAGE_DIR" -type f \
+            \( -name '*.so' -o -name '*.so.*' \) |
+          while read -r f; do
+            "$READelf" -h "$f" | grep -q AArch64 || {
+              echo "Wrong architecture: $f"
+              exit 1
+            }
+          done
+
+      - name: Collect metadata
+        shell: bash
+        run: |
+          cp mesa-commit.txt "$PACKAGE_DIR/metadata/"
+          cp android-aarch64.ini "$PACKAGE_DIR/metadata/"
+          cp meson-configure-summary.txt "$PACKAGE_DIR/metadata/"
+
+          {
+            echo "Mesa: $MESA_REF"
+            echo "Mesa commit: $(cat mesa-commit.txt)"
+            echo "Target: Android Bionic ARM64"
+            echo "NDK: r29"
+            echo "API: $ANDROID_API"
+            echo "GPU: Adreno 810"
+            echo "Gallium: Zink"
+            echo "Platform: X11"
+            echo "GLX: DRI"
+            echo "Vulkan: Winlator-provided loader and Turnip"
+            echo "Build time: $(date -u +%FT%TZ)"
+          } > "$PACKAGE_DIR/metadata/build-info.txt"
+
+          find "$PACKAGE_DIR" -type f -print0 |
+            sort -z |
+            xargs -0 sha256sum \
+            > "$PACKAGE_DIR/metadata/SHA256SUMS"
+
+      - name: Create package ZIP
+        run: |
+          cd "$PACKAGE_DIR"
+          zip -qr ../Mesa-Zink-GLX-Winlator-A810.zip .
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mesa-Zink-GLX-Winlator-A810
+          path: Mesa-Zink-GLX-Winlator-A810.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-zink-glx-diagnostics
+          path: |
+            build-mesa/meson-logs/
+            build-libdrm/meson-logs/
+            meson-configure-summary.txt
+            android-aarch64.ini
+            mesa-commit.txt
+          if-no-files-found: warn
+          retention-days: 14
+          
