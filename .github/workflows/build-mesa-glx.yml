@@ -57,7 +57,6 @@ jobs:
           "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade pip wheel
           "$RUNNER_TEMP/mesa-venv/bin/pip" install \
             "meson>=1.4,<2" ninja mako packaging pyyaml ply jinja2
-
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Android NDK r29
@@ -94,7 +93,6 @@ jobs:
           echo "HOST=aarch64-linux-android" >> "$GITHUB_ENV"
 
           mkdir -p "$PREFIX"
-
           "$CC" --version
 
       - name: Create Android cross file
@@ -184,7 +182,7 @@ jobs:
           set -euo pipefail
 
           # xorgproto is architecture-independent.
-          # Use the native Ubuntu compiler, not the Android cross-compiler.
+          # Use the native Ubuntu compiler for this build.
           env -u CC -u CXX -u AR -u RANLIB -u STRIP \
             meson setup build-xorgproto \
               sources/xorgproto-2026.1 \
@@ -272,10 +270,26 @@ jobs:
 
           make install
 
+      - name: Configure Android pthread compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Keep this linker script outside the packaged runtime.
+          mkdir -p "$PREFIX/compat"
+
+          # Bionic implements pthread functions through libc.
+          printf 'INPUT(-lc)\n' > "$PREFIX/compat/libpthread.so"
+
+          echo "Android pthread compatibility configured."
+          cat "$PREFIX/compat/libpthread.so"
+
       - name: Build X11 libraries
         shell: bash
         run: |
           set -euo pipefail
+
+          export LDFLAGS="-L$PREFIX/compat -L$PREFIX/lib"
 
           build_x11() {
             local source="$1"
@@ -463,6 +477,8 @@ jobs:
 
           cp -a "$PREFIX/lib/." \
             "$PACKAGE_DIR/runtime/lib/"
+
+          rm -f "$PACKAGE_DIR/runtime/lib/libpthread.so"
 
           find "$PACKAGE_DIR/rootfs/usr/lib" \
             -maxdepth 2 \
