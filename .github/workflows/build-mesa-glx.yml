@@ -40,9 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           sudo apt-get update
-
           sudo apt-get install -y \
             git curl wget ca-certificates \
             build-essential pkg-config \
@@ -61,19 +59,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           python3 -m venv "$RUNNER_TEMP/mesa-venv"
-
-          "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade \
-            pip wheel setuptools
-
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade pip wheel setuptools
           "$RUNNER_TEMP/mesa-venv/bin/pip" install \
-            "meson>=1.4,<2" \
-            ninja mako packaging pyyaml ply jinja2
-
+            "meson>=1.4,<2" ninja mako packaging pyyaml ply jinja2
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
-      # Direct Google download; no sdkmanager or third-party installer.
       - name: Download and install Android NDK r29
         shell: bash
         run: |
@@ -81,22 +72,14 @@ jobs:
 
           NDK_URL="https://dl.google.com/android/repository/android-ndk-r29-linux.zip"
           NDK_SHA1="87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b"
-
           ARCHIVE="$RUNNER_TEMP/android-ndk-r29-linux.zip"
           NDK="$RUNNER_TEMP/android-ndk-r29"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 
-          echo "Downloading official Android NDK r29..."
-
-          curl -fL \
-            --retry 5 \
-            --retry-all-errors \
-            --retry-delay 5 \
-            "$NDK_URL" \
-            -o "$ARCHIVE"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
+            "$NDK_URL" -o "$ARCHIVE"
 
           echo "$NDK_SHA1  $ARCHIVE" | sha1sum -c -
-
           unzip -q "$ARCHIVE" -d "$RUNNER_TEMP"
 
           test -x "$TOOLCHAIN/bin/aarch64-linux-android35-clang"
@@ -114,11 +97,29 @@ jobs:
             echo "STRIP=$TOOLCHAIN/bin/llvm-strip"
           } >> "$GITHUB_ENV"
 
-          echo "=== NDK VERSION ==="
           cat "$NDK/source.properties"
-
-          echo "=== COMPILER ==="
           "$TOOLCHAIN/bin/aarch64-linux-android35-clang" --version
+
+      - name: Verify Android system libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > "$RUNNER_TEMP/test-android-libs.c" <<'EOF'
+          #include <android/log.h>
+          #include <android/sync.h>
+
+          int main(void) {
+              __android_log_write(ANDROID_LOG_INFO, "MesaBuild", "link test");
+              return sync_merge("mesa-test", -1, -1);
+          }
+          EOF
+
+          "$CC" "$RUNNER_TEMP/test-android-libs.c" \
+            -llog -lsync \
+            -o "$RUNNER_TEMP/test-android-libs"
+
+          echo "Android liblog and libsync link test passed."
 
       - name: Create Android cross file
         shell: bash
@@ -148,15 +149,11 @@ jobs:
           needs_exe_wrapper = true
           EOF
 
-          cat android-aarch64.ini
-
       - name: Configure target pkg-config
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p "$PREFIX/lib/pkgconfig"
-          mkdir -p "$PREFIX/share/pkgconfig"
+          mkdir -p "$PREFIX/lib/pkgconfig" "$PREFIX/share/pkgconfig"
 
           {
             echo "PKG_CONFIG_PATH="
@@ -170,7 +167,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           mkdir -p sources
 
           download_xorg() {
@@ -178,21 +174,13 @@ jobs:
             local archive="$2"
             local url="https://xorg.freedesktop.org/archive/individual/${directory}/${archive}"
 
-            echo "Downloading $archive"
-
-            curl -fL \
-              --retry 5 \
-              --retry-all-errors \
-              --retry-delay 3 \
-              "$url" \
-              -o "sources/$archive"
-
+            curl -fL --retry 5 --retry-all-errors --retry-delay 3 \
+              "$url" -o "sources/$archive"
             tar -xf "sources/$archive" -C sources
           }
 
           download_xorg proto xorgproto-2026.1.tar.xz
           download_xorg proto xcb-proto-1.17.0.tar.xz
-
           download_xorg lib libXau-1.0.12.tar.xz
           download_xorg lib libXdmcp-1.1.5.tar.xz
           download_xorg xcb libxcb-1.17.0.tar.xz
@@ -209,11 +197,8 @@ jobs:
           set -euo pipefail
 
           env -u CC -u CXX -u AR -u RANLIB -u STRIP \
-            meson setup build-xorgproto \
-              sources/xorgproto-2026.1 \
-              --prefix="$PREFIX" \
-              --libdir=lib \
-              --buildtype=release
+            meson setup build-xorgproto sources/xorgproto-2026.1 \
+              --prefix="$PREFIX" --libdir=lib --buildtype=release
 
           env -u CC -u CXX -u AR -u RANLIB -u STRIP \
             meson compile -C build-xorgproto -j2
@@ -228,22 +213,16 @@ jobs:
 
           build_autotools() {
             local source="$1"
-            shift
-
             cd "$GITHUB_WORKSPACE/sources/$source"
 
-            CC="$CC" \
-            CXX="$CXX" \
-            AR="$AR" \
-            RANLIB="$RANLIB" \
-            STRIP="$STRIP" \
+            CC="$CC" CXX="$CXX" AR="$AR" \
+            RANLIB="$RANLIB" STRIP="$STRIP" \
             PKG_CONFIG=/usr/bin/pkg-config \
             ./configure \
               --host="$HOST" \
               --prefix="$PREFIX" \
               --enable-shared \
-              --disable-static \
-              "$@"
+              --disable-static
 
             make -j2
             make install
@@ -256,20 +235,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           cd sources/xcb-proto-1.17.0
 
           env -u CC -u CXX -u AR -u RANLIB -u STRIP \
             ./configure --prefix="$PREFIX"
 
-          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
-            make install
+          env -u CC -u CXX -u AR -u RANLIB -u STRIP make install
 
       - name: Build libxcb
         shell: bash
         run: |
           set -euo pipefail
-
           cd sources/libxcb-1.17.0
 
           ./configure \
@@ -286,43 +262,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           cd sources/xtrans-1.6.0
-
-          ./configure \
-            --host="$HOST" \
-            --prefix="$PREFIX"
-
+          ./configure --host="$HOST" --prefix="$PREFIX"
           make install
 
       - name: Configure Android pthread compatibility
         shell: bash
         run: |
           set -euo pipefail
-
           mkdir -p "$PREFIX/compat"
-
           printf 'INPUT(-lc)\n' > "$PREFIX/compat/libpthread.so"
 
       - name: Build X11 libraries
         shell: bash
         run: |
           set -euo pipefail
-
           export LDFLAGS="-L$PREFIX/compat -L$PREFIX/lib"
 
           build_x11() {
             local source="$1"
-            shift
-
             cd "$GITHUB_WORKSPACE/sources/$source"
 
             ./configure \
               --host="$HOST" \
               --prefix="$PREFIX" \
               --enable-shared \
-              --disable-static \
-              "$@"
+              --disable-static
 
             make -j2
             make install
@@ -337,17 +302,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           cd sources/libxshmfence-1.3.3
 
           sed -i \
             's/#include <values.h>/#include <limits.h>/' \
             src/xshmfence_futex.h
 
-          if grep -q 'values.h' src/xshmfence_futex.h; then
-            echo "::error::values.h compatibility patch failed"
-            exit 1
-          fi
+          ! grep -q 'values.h' src/xshmfence_futex.h
 
           export CPPFLAGS="-DMAXINT=INT_MAX"
           export LDFLAGS="-L$PREFIX/compat -L$PREFIX/lib"
@@ -367,9 +328,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          curl -fL \
-            --retry 5 \
-            --retry-all-errors \
+          curl -fL --retry 5 --retry-all-errors \
             https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz \
             -o libdrm.tar.xz
 
@@ -429,17 +388,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          git clone \
-            --depth 1 \
-            --branch "$MESA_REF" \
-            https://gitlab.freedesktop.org/mesa/mesa.git \
-            mesa
+          git clone --depth 1 --branch "$MESA_REF" \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
 
           git -C mesa rev-parse HEAD | tee mesa-commit.txt
 
           test -f mesa/include/android_stub/cutils/native_handle.h
-
-          echo "Mesa compatibility header found."
 
       - name: Validate X11 dependencies
         shell: bash
@@ -462,7 +416,6 @@ jobs:
           set -euo pipefail
 
           ANDROID_STUB_INCLUDE="$GITHUB_WORKSPACE/mesa/include/android_stub"
-
           test -f "$ANDROID_STUB_INCLUDE/cutils/native_handle.h"
 
           meson setup "$BUILD_DIR" mesa \
@@ -488,6 +441,8 @@ jobs:
             -Dandroid-libbacktrace=disabled \
             -Dbuild-tests=false \
             -Db_lto=false \
+            -Dc_link_args=-llog,-lsync \
+            -Dcpp_link_args=-llog,-lsync \
             "-Dc_args=-I$ANDROID_STUB_INCLUDE" \
             "-Dcpp_args=-I$ANDROID_STUB_INCLUDE"
 
@@ -496,8 +451,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          meson configure "$BUILD_DIR" \
-            | tee meson-configure-summary.txt
+          meson configure "$BUILD_DIR" | tee meson-configure-summary.txt
 
           grep -Ei \
             'platforms|glx|glvnd|gallium-drivers|shared-glapi|opengl' \
@@ -507,7 +461,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           meson compile -C "$BUILD_DIR" -j2
 
       - name: Install Mesa into package
@@ -529,9 +482,7 @@ jobs:
           set -euo pipefail
 
           mkdir -p "$PACKAGE_DIR/runtime/lib"
-
-          cp -a "$PREFIX/lib/." \
-            "$PACKAGE_DIR/runtime/lib/"
+          cp -a "$PREFIX/lib/." "$PACKAGE_DIR/runtime/lib/"
 
           rm -f "$PACKAGE_DIR/runtime/lib/libpthread.so"
           rm -rf "$PACKAGE_DIR/runtime/lib/pkgconfig"
@@ -543,14 +494,15 @@ jobs:
 
           READELF="$TOOLCHAIN/bin/llvm-readelf"
 
-          find "$PACKAGE_DIR" -type f \
-            \( -name '*.so' -o -name '*.so.*' \) |
-          while read -r f; do
+          while IFS= read -r f; do
             if ! "$READELF" -h "$f" | grep -q AArch64; then
               echo "::error::Wrong architecture: $f"
               exit 1
             fi
-          done
+          done < <(
+            find "$PACKAGE_DIR" -type f \
+              \( -name '*.so' -o -name '*.so.*' \)
+          )
 
           echo "ARM64 ELF validation passed."
 
@@ -560,15 +512,9 @@ jobs:
           set -euo pipefail
 
           echo "=== Mesa libraries ==="
-
           find "$PACKAGE_DIR/rootfs" -type f \
             \( -name '*gallium*' -o -name '*GL*' -o -name '*zink*' \) \
             -print
-
-          echo "=== Zink driver ==="
-
-          find "$PACKAGE_DIR/rootfs" -type f \
-            -name 'zink_dri.so' -print
 
           if ! find "$PACKAGE_DIR/rootfs" -type f \
             -name 'zink_dri.so' | grep -q .; then
@@ -606,6 +552,7 @@ jobs:
             echo "Gallium: Zink"
             echo "Platform: X11"
             echo "GLX: DRI"
+            echo "Android linker libraries: liblog, libsync"
             echo "Vulkan loader and Turnip: supplied by Winlator"
             echo "Build time: $(date -u +%FT%TZ)"
           } > "$PACKAGE_DIR/metadata/build-info.txt"
@@ -622,6 +569,7 @@ jobs:
           Back up the existing graphics bundle before testing.
 
           The Vulkan loader and Turnip driver are supplied by Winlator.
+          Android system libraries liblog and libsync are not bundled.
           EOF
 
           find "$PACKAGE_DIR" -type f \
@@ -635,7 +583,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           cd "$PACKAGE_DIR"
           zip -qr ../Mesa-Zink-GLX-Winlator-A810.zip .
 
