@@ -151,7 +151,6 @@ jobs:
           download_xorg() {
             local directory="$1"
             local archive="$2"
-
             local url="https://xorg.freedesktop.org/archive/individual/${directory}/${archive}"
 
             echo "Downloading $archive"
@@ -166,11 +165,9 @@ jobs:
             tar -xf "sources/$archive" -C sources
           }
 
-          # X.Org protocol headers
           download_xorg proto xorgproto-2026.1.tar.xz
           download_xorg proto xcb-proto-1.17.0.tar.xz
 
-          # X11 dependencies
           download_xorg lib libXau-1.0.12.tar.xz
           download_xorg lib libXdmcp-1.1.5.tar.xz
           download_xorg xcb libxcb-1.17.0.tar.xz
@@ -186,14 +183,20 @@ jobs:
         run: |
           set -euo pipefail
 
-          meson setup build-xorgproto \
-            sources/xorgproto-2026.1 \
-            --prefix="$PREFIX" \
-            --libdir=lib \
-            --buildtype=release
+          # xorgproto is architecture-independent.
+          # Use the native Ubuntu compiler, not the Android cross-compiler.
+          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
+            meson setup build-xorgproto \
+              sources/xorgproto-2026.1 \
+              --prefix="$PREFIX" \
+              --libdir=lib \
+              --buildtype=release
 
-          meson compile -C build-xorgproto
-          meson install -C build-xorgproto
+          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
+            meson compile -C build-xorgproto -j2
+
+          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
+            meson install -C build-xorgproto
 
       - name: Build libXau and libXdmcp
         shell: bash
@@ -233,10 +236,11 @@ jobs:
 
           cd sources/xcb-proto-1.17.0
 
-          PYTHON=python3 ./configure \
-            --prefix="$PREFIX"
+          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
+            ./configure --prefix="$PREFIX"
 
-          make install
+          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
+            make install
 
       - name: Build libxcb
         shell: bash
@@ -466,8 +470,6 @@ jobs:
             \( -name '*.so' -o -name '*.so.*' \) \
             -print 2>/dev/null || true
 
-          find "$PACKAGE_DIR" -maxdepth 5 -type f -print
-
       - name: Validate ARM64 ELF files
         shell: bash
         run: |
@@ -533,7 +535,7 @@ jobs:
             echo "Gallium: Zink"
             echo "Platform: X11"
             echo "GLX: DRI"
-            echo "Vulkan: Winlator-provided Vulkan loader and Turnip"
+            echo "Vulkan: Winlator-provided loader and Turnip"
             echo "Vulkan driver is not bundled."
             echo "Build time: $(date -u +%FT%TZ)"
           } > "$PACKAGE_DIR/metadata/build-info.txt"
