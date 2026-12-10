@@ -658,41 +658,91 @@ jobs:
 
           mkdir -p "$PACKAGE_DIR/metadata"
 
-          python3 - <<'PYTHON'
-          from pathlib import Path
-          import hashlib
+          cp mesa-commit.txt "$PACKAGE_DIR/metadata/mesa-commit.txt"
 
-          package = Path("package")
-          metadata = package / "metadata"
-          metadata.mkdir(parents=True, exist_ok=True)
+          {
+            printf 'Mesa ref: %s\n' "$MESA_REF"
+            printf 'Mesa commit: %s\n' "$(cat mesa-commit.txt)"
+            printf 'Target: Android Bionic ARM64\n'
+            printf 'NDK: r29\n'
+            printf 'Android API: %s\n' "$ANDROID_API"
+            printf 'ABI: %s\n' "$ANDROID_ABI"
+            printf 'GPU target: Qualcomm Adreno 810\n'
+            printf 'Gallium driver: Zink\n'
+            printf 'Platform: X11\n'
+            printf 'GLX: DRI\n'
+            printf 'C++ runtime: libc++_shared.so\n'
+            printf 'Vulkan loader and Turnip: supplied by Winlator\n'
+            printf 'Runtime compatibility: not yet tested\n'
+          } > "$PACKAGE_DIR/metadata/build-info.txt"
 
-          commit = Path("mesa-commit.txt").read_text().strip()
-          (metadata / "mesa-commit.txt").write_text(commit + "\n")
+          printf '%s\n' \
+            'EXPERIMENTAL MESA ZINK GLX PACKAGE' \
+            '' \
+            'This is not a verified Winlator installer.' \
+            '' \
+            'Do not overwrite the existing LuDaishi graphics bundle.' \
+            'Do not replace the existing Turnip Vulkan driver.' \
+            '' \
+            'Back up existing graphics libraries before testing.' \
+            '' \
+            'Android system libraries are supplied by Android.' \
+            'Vulkan loader and Turnip are supplied by Winlator.' \
+            '' \
+            'A successful build does not guarantee runtime compatibility.' \
+            > "$PACKAGE_DIR/INSTALLATION-WARNING.txt"
 
-          build_info = """Mesa ref: mesa-26.2.8
-          Mesa commit: COMMIT_PLACEHOLDER
-          Target: Android Bionic ARM64
-          NDK: r29
-          Android API: 35
-          ABI: arm64-v8a
-          GPU target: Qualcomm Adreno 810
-          Gallium driver: Zink
-          Platform: X11
-          GLX: DRI
-          C++ runtime: libc++_shared.so
-          Vulkan loader and Turnip: supplied by Winlator
-          Runtime compatibility: not yet tested
-          """
-          build_info = build_info.replace("COMMIT_PLACEHOLDER", commit)
-          (metadata / "build-info.txt").write_text(build_info)
+          find "$PACKAGE_DIR" -type f \
+            ! -name SHA256SUMS \
+            -print0 |
+            sort -z |
+            xargs -0 sha256sum \
+            > "$PACKAGE_DIR/metadata/SHA256SUMS"
 
-          warning = """EXPERIMENTAL MESA ZINK GLX PACKAGE
+          echo "Package metadata created successfully."
 
-          This is not a verified Winlator installer.
+      - name: Create directly extractable ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          Do not overwrite the existing LuDaishi graphics bundle.
-          Do not replace the existing Turnip Vulkan driver.
+          rm -f Mesa-Zink-GLX-Winlator-A810.zip
 
-          Back up existing graphics libraries before testing.
+          cd "$PACKAGE_DIR"
 
-    
+          zip -qr -y \
+            "$GITHUB_WORKSPACE/Mesa-Zink-GLX-Winlator-A810.zip" .
+
+          cd "$GITHUB_WORKSPACE"
+
+          unzip -t Mesa-Zink-GLX-Winlator-A810.zip
+
+          unzip -l Mesa-Zink-GLX-Winlator-A810.zip |
+            grep -q 'rootfs/usr/lib/libgallium-26.2.8.so'
+
+          unzip -l Mesa-Zink-GLX-Winlator-A810.zip |
+            grep -q 'rootfs/usr/lib/libc++_shared.so'
+
+      - name: Upload Mesa package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mesa-Zink-GLX-Winlator-A810
+          path: Mesa-Zink-GLX-Winlator-A810.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-zink-glx-diagnostics
+          path: |
+            build-mesa/meson-logs/
+            build-libdrm/meson-logs/
+            build-xorgproto/meson-logs/
+            android-aarch64.ini
+            mesa-commit.txt
+            gl-symbols.txt
+            dri-symbols.txt
+          if-no-files-found: warn
+          retention-days: 14
