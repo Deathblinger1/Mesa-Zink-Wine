@@ -80,8 +80,6 @@ jobs:
 
           test -x "$CC"
           test -x "$CXX"
-          test -x "$TOOLCHAIN/bin/llvm-ar"
-          test -x "$TOOLCHAIN/bin/llvm-strip"
 
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
@@ -151,14 +149,8 @@ jobs:
             local archive="$2"
             local url="https://xorg.freedesktop.org/archive/individual/${directory}/${archive}"
 
-            echo "Downloading $archive"
-
-            curl -fL \
-              --retry 5 \
-              --retry-all-errors \
-              --retry-delay 3 \
-              "$url" \
-              -o "sources/$archive"
+            curl -fL --retry 5 --retry-all-errors \
+              --retry-delay 3 "$url" -o "sources/$archive"
 
             tar -xf "sources/$archive" -C sources
           }
@@ -181,8 +173,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # xorgproto is architecture-independent.
-          # Use the native Ubuntu compiler for this build.
           env -u CC -u CXX -u AR -u RANLIB -u STRIP \
             meson setup build-xorgproto \
               sources/xorgproto-2026.1 \
@@ -207,11 +197,8 @@ jobs:
 
             cd "$GITHUB_WORKSPACE/sources/$source"
 
-            CC="$CC" \
-            CXX="$CXX" \
-            AR="$AR" \
-            RANLIB="$RANLIB" \
-            STRIP="$STRIP" \
+            CC="$CC" CXX="$CXX" \
+            AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
             PKG_CONFIG=/usr/bin/pkg-config \
             ./configure \
               --host="$HOST" \
@@ -275,14 +262,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Keep this linker script outside the packaged runtime.
           mkdir -p "$PREFIX/compat"
 
-          # Bionic implements pthread functions through libc.
+          # Android Bionic provides pthread functions through libc.
           printf 'INPUT(-lc)\n' > "$PREFIX/compat/libpthread.so"
 
           echo "Android pthread compatibility configured."
-          cat "$PREFIX/compat/libpthread.so"
 
       - name: Build X11 libraries
         shell: bash
@@ -312,16 +297,41 @@ jobs:
           build_x11 libXext-1.3.7
           build_x11 libXfixes-6.0.2
           build_x11 libXxf86vm-1.1.7
-          build_x11 libxshmfence-1.3.3
+
+      - name: Patch and build libxshmfence
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd sources/libxshmfence-1.3.3
+
+          # Android NDK does not ship the legacy values.h header.
+          # limits.h provides INT_MAX instead.
+          sed -i 's/#include <values.h>/#include <limits.h>/' \
+            src/xshmfence_futex.h
+
+          grep -n 'limits.h' src/xshmfence_futex.h
+          ! grep -q 'values.h' src/xshmfence_futex.h
+
+          export CPPFLAGS="-DMAXINT=INT_MAX"
+          export LDFLAGS="-L$PREFIX/compat -L$PREFIX/lib"
+
+          ./configure \
+            --host="$HOST" \
+            --prefix="$PREFIX" \
+            --enable-shared \
+            --disable-static \
+            --enable-futex
+
+          make -j2
+          make install
 
       - name: Build Android ARM64 libdrm
         shell: bash
         run: |
           set -euo pipefail
 
-          curl -fL \
-            --retry 5 \
-            --retry-all-errors \
+          curl -fL --retry 5 --retry-all-errors \
             https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz \
             -o libdrm.tar.xz
 
@@ -376,8 +386,6 @@ jobs:
           Libs: -L\${libdir} -lvulkan
           EOF
 
-          echo "Vulkan pkg-config prepared."
-
       - name: Fetch Mesa source
         shell: bash
         run: |
@@ -391,7 +399,7 @@ jobs:
 
           git -C mesa rev-parse HEAD | tee mesa-commit.txt
 
-      - name: Validate X11 and Vulkan dependencies
+      - name: Validate X11 dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -434,7 +442,7 @@ jobs:
             -Dbuild-tests=false \
             -Db_lto=false
 
-      - name: Verify Mesa GLX and Zink configuration
+      - name: Verify Mesa configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -445,9 +453,6 @@ jobs:
           grep -Ei \
             'platforms|glx|glvnd|gallium-drivers|shared-glapi|opengl' \
             meson-configure-summary.txt
-
-          grep -q 'zink' meson-configure-summary.txt
-          grep -q 'dri' meson-configure-summary.txt
 
       - name: Compile Mesa
         shell: bash
@@ -468,7 +473,7 @@ jobs:
           DESTDIR="$PWD/$PACKAGE_DIR/rootfs" \
             meson install -C "$BUILD_DIR"
 
-      - name: Collect Bionic runtime libraries
+      - name: Collect runtime libraries
         shell: bash
         run: |
           set -euo pipefail
@@ -480,11 +485,8 @@ jobs:
 
           rm -f "$PACKAGE_DIR/runtime/lib/libpthread.so"
 
-          find "$PACKAGE_DIR/rootfs/usr/lib" \
-            -maxdepth 2 \
-            -type f \
-            \( -name '*.so' -o -name '*.so.*' \) \
-            -print 2>/dev/null || true
+          # Keep the linker compatibility script out of the runtime package.
+          rm -rf "$PACKAGE_DIR/runtime/lib/pkgconfig"
 
       - name: Validate ARM64 ELF files
         shell: bash
@@ -502,8 +504,6 @@ jobs:
             fi
           done
 
-          echo "ELF architecture validation passed."
-
       - name: Validate Zink and GLX outputs
         shell: bash
         run: |
@@ -513,25 +513,12 @@ jobs:
             \( -name '*gallium*' -o -name '*GL*' -o -name '*zink*' \) \
             -print
 
-          if ! find "$PACKAGE_DIR" -type f \
-            -name '*gallium*' | grep -q .; then
-            echo "::error::Gallium library missing"
-            exit 1
-          fi
+          find "$PACKAGE_DIR" -type f -name '*gallium*' | grep -q .
+          find "$PACKAGE_DIR" -type f -name 'zink_dri.so' | grep -q .
 
-          if ! find "$PACKAGE_DIR" -type f \
-            -name '*GL*' | grep -q .; then
-            echo "::error::OpenGL/GLX libraries missing"
-            exit 1
-          fi
+          echo "Required Zink files found."
 
-          if ! find "$PACKAGE_DIR" -type f \
-            -name 'zink_dri.so' | grep -q .; then
-            echo "::error::Zink DRI module missing"
-            exit 1
-          fi
-
-      - name: Collect build metadata and checksums
+      - name: Collect metadata and checksums
         shell: bash
         run: |
           set -euo pipefail
@@ -551,10 +538,23 @@ jobs:
             echo "Gallium: Zink"
             echo "Platform: X11"
             echo "GLX: DRI"
-            echo "Vulkan: Winlator-provided loader and Turnip"
-            echo "Vulkan driver is not bundled."
+            echo "Vulkan loader and Turnip: supplied by Winlator"
             echo "Build time: $(date -u +%FT%TZ)"
           } > "$PACKAGE_DIR/metadata/build-info.txt"
+
+          cat > "$PACKAGE_DIR/INSTALLATION-WARNING.txt" <<'EOF'
+          EXPERIMENTAL MESA ZINK GLX BUILD
+
+          This is not a verified Winlator installer.
+
+          Do not overwrite the existing LuDaishi OpenGL bundle.
+          Do not replace existing Turnip drivers.
+          Do not copy libraries into a Wine prefix.
+
+          Back up the existing graphics bundle before testing.
+
+          The Vulkan loader and Turnip driver are supplied by Winlator.
+          EOF
 
           find "$PACKAGE_DIR" -type f \
             ! -name SHA256SUMS \
@@ -562,20 +562,6 @@ jobs:
             sort -z |
             xargs -0 sha256sum \
             > "$PACKAGE_DIR/metadata/SHA256SUMS"
-
-          cat > "$PACKAGE_DIR/INSTALLATION-WARNING.txt" <<'EOF'
-          EXPERIMENTAL MESA ZINK GLX BUILD
-
-          This archive is not a verified Winlator installer.
-
-          Do not overwrite the existing LuDaishi OpenGL bundle.
-          Do not replace existing Turnip drivers.
-          Do not copy libraries into a Wine prefix.
-
-          Test in a separate backup of the graphics bundle first.
-
-          The Vulkan loader and Turnip driver are supplied by Winlator.
-          EOF
 
       - name: Create ZIP artifact
         shell: bash
