@@ -141,8 +141,9 @@ jobs:
             https://gitlab.freedesktop.org/xorg/lib/libxdmcp.git \
             sources/libXdmcp
 
+          # GitHub mirror: avoids the failing GitLab endpoint.
           git clone --depth 1 \
-            https://gitlab.freedesktop.org/xorg/proto/xcb-proto.git \
+            https://github.com/gitlab-freedesktop-mirrors/xcbproto.git \
             sources/xcb-proto
 
           git clone --depth 1 \
@@ -371,12 +372,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          READelf="$TOOLCHAIN/bin/llvm-readelf"
+          READELF="$TOOLCHAIN/bin/llvm-readelf"
 
           find "$PACKAGE_DIR" -type f \
             \( -name '*.so' -o -name '*.so.*' \) |
           while read -r f; do
-            "$READelf" -h "$f" | grep -q AArch64 || {
+            "$READELF" -h "$f" | grep -q AArch64 || {
               echo "Wrong architecture: $f"
               exit 1
             }
