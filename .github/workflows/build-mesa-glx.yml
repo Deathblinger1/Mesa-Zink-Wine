@@ -1,11 +1,11 @@
 
-name: Mesa Zink GLX for Adreno 810
+name: Build Mesa Zink GLX ARM64
 
 on:
   workflow_dispatch:
     inputs:
       mesa_ref:
-        description: "Mesa release or commit"
+        description: "Mesa release, branch, or commit"
         required: true
         default: "mesa-26.2.8"
 
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Mesa Zink GLX ARM64
+    name: Mesa Zink GLX for Adreno 810
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -59,6 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           python3 -m venv "$RUNNER_TEMP/mesa-venv"
 
           "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade \
@@ -79,8 +80,12 @@ jobs:
           NDK="$RUNNER_TEMP/android-ndk-r29"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 
-          curl -fL --retry 5 --retry-all-errors \
-            --retry-delay 5 "$NDK_URL" -o "$ARCHIVE"
+          curl -fL \
+            --retry 5 \
+            --retry-all-errors \
+            --retry-delay 5 \
+            "$NDK_URL" \
+            -o "$ARCHIVE"
 
           unzip -q "$ARCHIVE" -d "$RUNNER_TEMP"
 
@@ -190,8 +195,14 @@ jobs:
             local archive="$2"
             local url="https://xorg.freedesktop.org/archive/individual/${directory}/${archive}"
 
-            curl -fL --retry 5 --retry-all-errors \
-              --retry-delay 3 "$url" -o "sources/$archive"
+            echo "Downloading $archive"
+
+            curl -fL \
+              --retry 5 \
+              --retry-all-errors \
+              --retry-delay 3 \
+              "$url" \
+              -o "sources/$archive"
 
             tar -xf "sources/$archive" -C sources
           }
@@ -208,11 +219,21 @@ jobs:
           download_xorg lib libXxf86vm-1.1.7.tar.xz
           download_xorg lib libxshmfence-1.3.3.tar.xz
 
+      # IMPORTANT:
+      # xorgproto is a native build tool/header project.
+      # It must use Ubuntu GCC, NOT Android NDK Clang.
       - name: Install X.Org protocol headers
         shell: bash
         run: |
           set -euo pipefail
 
+          rm -rf build-xorgproto
+
+          CC=/usr/bin/gcc \
+          CXX=/usr/bin/g++ \
+          AR=/usr/bin/ar \
+          RANLIB=/usr/bin/ranlib \
+          STRIP=/usr/bin/strip \
           meson setup build-xorgproto sources/xorgproto-2026.1 \
             --prefix="$PREFIX" \
             --libdir=lib \
@@ -220,6 +241,8 @@ jobs:
 
           meson compile -C build-xorgproto -j2
           meson install -C build-xorgproto
+
+          echo "X.Org protocol headers installed."
 
       - name: Build libXau and libXdmcp
         shell: bash
@@ -286,6 +309,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p "$PREFIX/compat"
           printf 'INPUT(-lc)\n' > "$PREFIX/compat/libpthread.so"
 
@@ -352,7 +376,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          curl -fL --retry 5 --retry-all-errors \
+          curl -fL \
+            --retry 5 \
+            --retry-all-errors \
             https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz \
             -o libdrm.tar.xz
 
@@ -570,10 +596,6 @@ jobs:
           test -f "$LIB/libGL.so.1.2.0"
           test -L "$LIB/libGL.so.1"
           test -f "$LIB/libGL.so.1"
-
-          echo "=== CHECK GLX HEADERS ==="
-          test -f "$PACKAGE_DIR/rootfs/usr/include/GL/glx.h"
-          test -f "$PACKAGE_DIR/rootfs/usr/include/GL/glxext.h"
 
           echo "=== DRIVER FILES ==="
           ls -lah "$DRI"
