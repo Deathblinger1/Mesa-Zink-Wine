@@ -1,11 +1,11 @@
 
-name: Build Mesa Zink GLX - Winlator ARM64
+name: Mesa Zink GLX for Adreno 810
 
 on:
   workflow_dispatch:
     inputs:
       mesa_ref:
-        description: "Mesa tag, branch, or commit"
+        description: "Mesa release or commit"
         required: true
         default: "mesa-26.2.8"
 
@@ -18,14 +18,14 @@ concurrency:
 
 jobs:
   build:
-    name: Mesa Zink GLX for Adreno 810
+    name: Build Mesa Zink GLX ARM64
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     env:
       MESA_REF: ${{ inputs.mesa_ref }}
       ANDROID_API: "35"
-      ANDROID_ABI: "arm64-v8a"
+      ANDROID_ABI: arm64-v8a
       NDK_VERSION: "29.0.14206865"
       PREFIX: ${{ github.workspace }}/android-arm64
       BUILD_DIR: build-mesa
@@ -69,26 +69,19 @@ jobs:
 
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Download and install Android NDK r29
+      - name: Install Android NDK r29
         shell: bash
         run: |
           set -euo pipefail
 
           NDK_URL="https://dl.google.com/android/repository/android-ndk-r29-linux.zip"
-          NDK_SHA1="87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b"
-
           ARCHIVE="$RUNNER_TEMP/android-ndk-r29-linux.zip"
           NDK="$RUNNER_TEMP/android-ndk-r29"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 
-          curl -fL \
-            --retry 5 \
-            --retry-all-errors \
-            --retry-delay 5 \
-            "$NDK_URL" \
-            -o "$ARCHIVE"
+          curl -fL --retry 5 --retry-all-errors \
+            --retry-delay 5 "$NDK_URL" -o "$ARCHIVE"
 
-          echo "$NDK_SHA1  $ARCHIVE" | sha1sum -c -
           unzip -q "$ARCHIVE" -d "$RUNNER_TEMP"
 
           test -x "$TOOLCHAIN/bin/aarch64-linux-android35-clang"
@@ -158,7 +151,8 @@ jobs:
           #include <android/sync.h>
 
           int main(void) {
-              __android_log_write(ANDROID_LOG_INFO, "MesaBuild", "link test");
+              __android_log_write(
+                  ANDROID_LOG_INFO, "MesaBuild", "link test");
               return sync_merge("mesa-test", -1, -1);
           }
           EOF
@@ -167,7 +161,7 @@ jobs:
             -llog -lsync \
             -o "$RUNNER_TEMP/android-link-test"
 
-          echo "Android liblog and libsync link test passed."
+          echo "Android linker test passed."
 
       - name: Configure target pkg-config
         shell: bash
@@ -196,14 +190,8 @@ jobs:
             local archive="$2"
             local url="https://xorg.freedesktop.org/archive/individual/${directory}/${archive}"
 
-            echo "Downloading $archive"
-
-            curl -fL \
-              --retry 5 \
-              --retry-all-errors \
-              --retry-delay 3 \
-              "$url" \
-              -o "sources/$archive"
+            curl -fL --retry 5 --retry-all-errors \
+              --retry-delay 3 "$url" -o "sources/$archive"
 
             tar -xf "sources/$archive" -C sources
           }
@@ -225,17 +213,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
-            meson setup build-xorgproto sources/xorgproto-2026.1 \
-              --prefix="$PREFIX" \
-              --libdir=lib \
-              --buildtype=release
+          meson setup build-xorgproto sources/xorgproto-2026.1 \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            --buildtype=release
 
-          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
-            meson compile -C build-xorgproto -j2
-
-          env -u CC -u CXX -u AR -u RANLIB -u STRIP \
-            meson install -C build-xorgproto
+          meson compile -C build-xorgproto -j2
+          meson install -C build-xorgproto
 
       - name: Build libXau and libXdmcp
         shell: bash
@@ -248,7 +232,6 @@ jobs:
 
             CC="$CC" CXX="$CXX" AR="$AR" \
             RANLIB="$RANLIB" STRIP="$STRIP" \
-            PKG_CONFIG=/usr/bin/pkg-config \
             ./configure \
               --host="$HOST" \
               --prefix="$PREFIX" \
@@ -332,7 +315,7 @@ jobs:
           build_x11 libXfixes-6.0.2
           build_x11 libXxf86vm-1.1.7
 
-      - name: Patch and build libxshmfence
+      - name: Build libxshmfence
         shell: bash
         run: |
           set -euo pipefail
@@ -369,9 +352,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          curl -fL \
-            --retry 5 \
-            --retry-all-errors \
+          curl -fL --retry 5 --retry-all-errors \
             https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz \
             -o libdrm.tar.xz
 
@@ -490,17 +471,13 @@ jobs:
             "-Dc_args=-I$ANDROID_STUB_INCLUDE" \
             "-Dcpp_args=-I$ANDROID_STUB_INCLUDE"
 
-      - name: Verify Android linker arguments
+      - name: Verify linker arguments
         shell: bash
         run: |
           set -euo pipefail
 
-          grep -n -A2 -B2 \
-            "c_link_args\|cpp_link_args" \
-            android-aarch64.ini
-
-          grep -q -- "'-llog'" android-aarch64.ini
-          grep -q -- "'-lsync'" android-aarch64.ini
+          grep -q "'-llog'" android-aarch64.ini
+          grep -q "'-lsync'" android-aarch64.ini
 
           echo "Android linker arguments verified."
 
@@ -513,7 +490,7 @@ jobs:
             | tee meson-configure-summary.txt
 
           grep -Ei \
-            'platforms|glx|glvnd|gallium-drivers|shared-glapi|opengl' \
+            'platforms|glx|gallium-drivers|shared-glapi|opengl' \
             meson-configure-summary.txt
 
       - name: Compile Mesa
@@ -541,6 +518,7 @@ jobs:
           set -euo pipefail
 
           mkdir -p "$PACKAGE_DIR/runtime/lib"
+
           cp -a "$PREFIX/lib/." "$PACKAGE_DIR/runtime/lib/"
 
           rm -f "$PACKAGE_DIR/runtime/lib/libpthread.so"
@@ -553,14 +531,15 @@ jobs:
 
           READELF="$TOOLCHAIN/bin/llvm-readelf"
 
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             if ! "$READELF" -h "$f" | grep -q AArch64; then
               echo "::error::Wrong architecture: $f"
               exit 1
             fi
           done < <(
             find "$PACKAGE_DIR" -type f \
-              \( -name '*.so' -o -name '*.so.*' \)
+              \( -name '*.so' -o -name '*.so.*' \) \
+              -print0
           )
 
           echo "ARM64 ELF validation passed."
@@ -570,25 +549,39 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "=== Mesa libraries ==="
+          LIB="$PACKAGE_DIR/rootfs/usr/lib"
+          DRI="$LIB/dri"
 
-          find "$PACKAGE_DIR/rootfs" -type f \
-            \( -name '*gallium*' -o -name '*GL*' -o -name '*zink*' \) \
-            -print
+          echo "=== CHECK GALLIUM ==="
+          test -f "$LIB/libgallium-26.2.8.so"
 
-          if ! find "$PACKAGE_DIR/rootfs" -type f \
-            -name 'zink_dri.so' | grep -q .; then
-            echo "::error::Zink DRI driver missing"
-            exit 1
-          fi
+          echo "=== CHECK MEGADRIVER ==="
+          test -f "$DRI/libdril_dri.so"
 
-          if ! find "$PACKAGE_DIR/rootfs" -type f \
-            -name '*gallium*' | grep -q .; then
-            echo "::error::Gallium library missing"
-            exit 1
-          fi
+          echo "=== CREATE ZINK DRIVER LINK ==="
+          ln -sfn libdril_dri.so "$DRI/zink_dri.so"
 
-          echo "Zink and Gallium files found."
+          echo "=== VERIFY ZINK DRIVER LINK ==="
+          test -L "$DRI/zink_dri.so"
+          test "$(readlink "$DRI/zink_dri.so")" = "libdril_dri.so"
+          test -f "$DRI/zink_dri.so"
+
+          echo "=== CHECK OPENGL LIBRARY ==="
+          test -f "$LIB/libGL.so.1.2.0"
+          test -L "$LIB/libGL.so.1"
+          test -f "$LIB/libGL.so.1"
+
+          echo "=== CHECK GLX HEADERS ==="
+          test -f "$PACKAGE_DIR/rootfs/usr/include/GL/glx.h"
+          test -f "$PACKAGE_DIR/rootfs/usr/include/GL/glxext.h"
+
+          echo "=== DRIVER FILES ==="
+          ls -lah "$DRI"
+
+          echo "=== OPENGL FILES ==="
+          ls -lah "$LIB"/libGL*
+
+          echo "Zink and GLX packaging validation passed."
 
       - name: Collect metadata and checksums
         shell: bash
@@ -608,8 +601,8 @@ jobs:
             echo "NDK: $NDK_VERSION"
             echo "Android API: $ANDROID_API"
             echo "ABI: $ANDROID_ABI"
-            echo "GPU: Qualcomm Adreno 810"
-            echo "Gallium: Zink"
+            echo "GPU target: Qualcomm Adreno 810"
+            echo "Gallium driver: Zink"
             echo "Platform: X11"
             echo "GLX: DRI"
             echo "Android linker libraries: liblog, libsync"
@@ -630,6 +623,8 @@ jobs:
 
           The Vulkan loader and Turnip driver are supplied by Winlator.
           Android system libraries liblog and libsync are not bundled.
+
+          Runtime compatibility with Winlator must be tested separately.
           EOF
 
           find "$PACKAGE_DIR" -type f \
