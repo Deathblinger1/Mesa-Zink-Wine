@@ -73,52 +73,44 @@ jobs:
 
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Install Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK r29
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: "29.0.14206865"
+          add-to-path: false
+          local-cache: true
+
+      - name: Configure Android toolchain
         shell: bash
+        env:
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
 
-          sdkmanager --install "ndk;${NDK_VERSION}"
-
-          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
-
-          if [ ! -d "$NDK" ]; then
-            echo "::error::NDK r29 installation not found"
-            exit 1
-          fi
-
+          NDK="$NDK_PATH"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 
-          test -x "$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
-          test -x "$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
+          test -d "$NDK"
+          test -x "$TOOLCHAIN/bin/aarch64-linux-android35-clang"
+          test -x "$TOOLCHAIN/bin/aarch64-linux-android35-clang++"
+          test -x "$TOOLCHAIN/bin/llvm-ar"
+          test -x "$TOOLCHAIN/bin/llvm-strip"
 
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
 
-          echo "Using NDK: $NDK"
-          cat "$NDK/source.properties"
-
-      - name: Configure Android cross compiler
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
-          CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
-
-          echo "CC=$CC" >> "$GITHUB_ENV"
-          echo "CXX=$CXX" >> "$GITHUB_ENV"
+          echo "CC=$TOOLCHAIN/bin/aarch64-linux-android35-clang" >> "$GITHUB_ENV"
+          echo "CXX=$TOOLCHAIN/bin/aarch64-linux-android35-clang++" >> "$GITHUB_ENV"
           echo "AR=$TOOLCHAIN/bin/llvm-ar" >> "$GITHUB_ENV"
           echo "RANLIB=$TOOLCHAIN/bin/llvm-ranlib" >> "$GITHUB_ENV"
           echo "STRIP=$TOOLCHAIN/bin/llvm-strip" >> "$GITHUB_ENV"
 
-          mkdir -p "$PREFIX"
+          echo "=== NDK VERSION ==="
+          cat "$NDK/source.properties"
 
-          "$CC" --version
-          "$CXX" --version
+          echo "=== C COMPILER ==="
+          "$TOOLCHAIN/bin/aarch64-linux-android35-clang" --version
 
       - name: Create Android cross file
         shell: bash
@@ -176,7 +168,6 @@ jobs:
           download_xorg() {
             local directory="$1"
             local archive="$2"
-
             local url="https://xorg.freedesktop.org/archive/individual/${directory}/${archive}"
 
             echo "Downloading $archive"
@@ -303,10 +294,8 @@ jobs:
 
           mkdir -p "$PREFIX/compat"
 
-          # Android Bionic implements pthread through libc.
+          # Bionic provides pthread functions through libc.
           printf 'INPUT(-lc)\n' > "$PREFIX/compat/libpthread.so"
-
-          cat "$PREFIX/compat/libpthread.so"
 
       - name: Build X11 libraries
         shell: bash
@@ -344,7 +333,6 @@ jobs:
 
           cd sources/libxshmfence-1.3.3
 
-          # Replace the unavailable legacy values.h include.
           sed -i \
             's/#include <values.h>/#include <limits.h>/' \
             src/xshmfence_futex.h
@@ -353,8 +341,6 @@ jobs:
             echo "::error::values.h compatibility patch failed"
             exit 1
           fi
-
-          grep -n 'limits.h' src/xshmfence_futex.h
 
           export CPPFLAGS="-DMAXINT=INT_MAX"
           export LDFLAGS="-L$PREFIX/compat -L$PREFIX/lib"
@@ -410,7 +396,6 @@ jobs:
           set -euo pipefail
 
           SYSROOT="$TOOLCHAIN/sysroot"
-
           VULKAN_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API"
 
           if [ ! -f "$VULKAN_LIBDIR/libvulkan.so" ]; then
@@ -432,8 +417,6 @@ jobs:
           Libs: -L\${libdir} -lvulkan
           EOF
 
-          cat "$PREFIX/lib/pkgconfig/vulkan.pc"
-
       - name: Fetch Mesa source
         shell: bash
         run: |
@@ -449,7 +432,7 @@ jobs:
 
           test -f mesa/include/android_stub/cutils/native_handle.h
 
-          echo "Mesa Android compatibility header found."
+          echo "Mesa compatibility header found."
 
       - name: Validate X11 dependencies
         shell: bash
@@ -475,8 +458,6 @@ jobs:
 
           test -f "$ANDROID_STUB_INCLUDE/cutils/native_handle.h"
 
-          # Do not enable android-stub: Mesa rejects it with X11.
-          # Supply the required header directly to the Android compiler.
           meson setup "$BUILD_DIR" mesa \
             --cross-file android-aarch64.ini \
             --prefix=/usr \
@@ -485,7 +466,7 @@ jobs:
             --strip \
             -Dplatforms=x11 \
             -Dglx=dri \
-            -Dglvnd=disabled \
+            -Dglvnd=false \
             -Dopengl=true \
             -Degl=disabled \
             -Dgles1=disabled \
@@ -647,9 +628,7 @@ jobs:
           set -euo pipefail
 
           cd "$PACKAGE_DIR"
-
-          zip -qr \
-            ../Mesa-Zink-GLX-Winlator-A810.zip .
+          zip -qr ../Mesa-Zink-GLX-Winlator-A810.zip .
 
       - name: Upload Mesa Zink package
         uses: actions/upload-artifact@v4
