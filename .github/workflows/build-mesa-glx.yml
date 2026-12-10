@@ -55,7 +55,7 @@ jobs:
             zlib1g-dev libexpat1-dev \
             libxml2-utils libelf-dev \
             file zip patchelf xz-utils \
-            ninja-build
+            ninja-build unzip
 
       - name: Install Meson and Python dependencies
         shell: bash
@@ -73,43 +73,51 @@ jobs:
 
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Install Android NDK r29
-        id: setup-ndk
-        uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: "29.0.14206865"
-          add-to-path: false
-          local-cache: true
-
-      - name: Configure Android toolchain
+      # Direct Google download; no sdkmanager or third-party installer.
+      - name: Download and install Android NDK r29
         shell: bash
-        env:
-          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
 
-          NDK="$NDK_PATH"
+          NDK_URL="https://dl.google.com/android/repository/android-ndk-r29-linux.zip"
+          NDK_SHA1="87e2bb7e9be5d6a1c6cdf5ec40dd4e0c6d07c30b"
+
+          ARCHIVE="$RUNNER_TEMP/android-ndk-r29-linux.zip"
+          NDK="$RUNNER_TEMP/android-ndk-r29"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 
-          test -d "$NDK"
+          echo "Downloading official Android NDK r29..."
+
+          curl -fL \
+            --retry 5 \
+            --retry-all-errors \
+            --retry-delay 5 \
+            "$NDK_URL" \
+            -o "$ARCHIVE"
+
+          echo "$NDK_SHA1  $ARCHIVE" | sha1sum -c -
+
+          unzip -q "$ARCHIVE" -d "$RUNNER_TEMP"
+
           test -x "$TOOLCHAIN/bin/aarch64-linux-android35-clang"
           test -x "$TOOLCHAIN/bin/aarch64-linux-android35-clang++"
           test -x "$TOOLCHAIN/bin/llvm-ar"
           test -x "$TOOLCHAIN/bin/llvm-strip"
 
-          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
-          echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
-
-          echo "CC=$TOOLCHAIN/bin/aarch64-linux-android35-clang" >> "$GITHUB_ENV"
-          echo "CXX=$TOOLCHAIN/bin/aarch64-linux-android35-clang++" >> "$GITHUB_ENV"
-          echo "AR=$TOOLCHAIN/bin/llvm-ar" >> "$GITHUB_ENV"
-          echo "RANLIB=$TOOLCHAIN/bin/llvm-ranlib" >> "$GITHUB_ENV"
-          echo "STRIP=$TOOLCHAIN/bin/llvm-strip" >> "$GITHUB_ENV"
+          {
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "TOOLCHAIN=$TOOLCHAIN"
+            echo "CC=$TOOLCHAIN/bin/aarch64-linux-android35-clang"
+            echo "CXX=$TOOLCHAIN/bin/aarch64-linux-android35-clang++"
+            echo "AR=$TOOLCHAIN/bin/llvm-ar"
+            echo "RANLIB=$TOOLCHAIN/bin/llvm-ranlib"
+            echo "STRIP=$TOOLCHAIN/bin/llvm-strip"
+          } >> "$GITHUB_ENV"
 
           echo "=== NDK VERSION ==="
           cat "$NDK/source.properties"
 
-          echo "=== C COMPILER ==="
+          echo "=== COMPILER ==="
           "$TOOLCHAIN/bin/aarch64-linux-android35-clang" --version
 
       - name: Create Android cross file
@@ -294,7 +302,6 @@ jobs:
 
           mkdir -p "$PREFIX/compat"
 
-          # Bionic provides pthread functions through libc.
           printf 'INPUT(-lc)\n' > "$PREFIX/compat/libpthread.so"
 
       - name: Build X11 libraries
@@ -581,6 +588,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          mkdir -p "$PACKAGE_DIR/metadata"
 
           cp mesa-commit.txt "$PACKAGE_DIR/metadata/"
           cp android-aarch64.ini "$PACKAGE_DIR/metadata/"
