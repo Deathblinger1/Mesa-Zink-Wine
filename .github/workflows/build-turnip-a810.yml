@@ -1,0 +1,270 @@
+name: Build Turnip for Winlator - Android ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Mesa tag, branch, or commit"
+        required: true
+        default: "mesa-26.2.8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turnip-android-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Freedreno Turnip (KGSL) for Adreno 810
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      MESA_REF: ${{ inputs.mesa_ref }}
+      ANDROID_API: "29"
+      ANDROID_ABI: "arm64-v8a"
+      BUILD_DIR: build-turnip-android-aarch64
+      PACKAGE_DIR: package
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl ca-certificates \
+            build-essential pkg-config \
+            python3 python3-venv python3-pip \
+            flex bison glslang-tools spirv-tools \
+            zlib1g-dev libexpat1-dev libzstd-dev \
+            libelf-dev libxml2-utils file zip
+
+      - name: Install Meson and Ninja
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 -m venv "$RUNNER_TEMP/mesa-venv"
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install --upgrade pip wheel
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install \
+            "meson>=1.4.0,<2" ninja mako packaging pyyaml ply jinja2
+          echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
+          meson --version
+          ninja --version
+
+      - name: Install Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Validate Android NDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ -z "$NDK" || ! -d "$NDK" ]]; then
+            echo "::error::Android NDK was not found"
+            env | sort | grep -i ndk || true
+            exit 1
+          fi
+
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang"
+          CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API}-clang++"
+
+          test -x "$CC"
+          test -x "$CXX"
+          test -x "$TOOLCHAIN/bin/llvm-ar"
+          test -x "$TOOLCHAIN/bin/llvm-strip"
+          test -x "$TOOLCHAIN/bin/llvm-readelf"
+          test -f "$TOOLCHAIN/sysroot/usr/include/vulkan/vulkan.h"
+
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+          "$CC" --version
+
+      - name: Create Android ARM64 Meson cross file
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat > android-aarch64-turnip.ini <<EOF
+          [constants]
+          toolchain = '$ANDROID_TOOLCHAIN'
+
+          [binaries]
+          ar = toolchain / 'bin/llvm-ar'
+          c = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = [
+            toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang++',
+            '-fno-exceptions',
+            '-fno-unwind-tables',
+            '-fno-asynchronous-unwind-tables',
+            '--start-no-unused-arguments',
+            '-static-libstdc++',
+            '--end-no-unused-arguments'
+          ]
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = toolchain / 'bin/llvm-strip'
+          pkg-config = '/usr/bin/pkg-config'
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+
+          [properties]
+          needs_exe_wrapper = true
+          EOF
+          cat android-aarch64-turnip.ini
+
+      - name: Fetch Mesa source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch "$MESA_REF" \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          git -C mesa rev-parse HEAD | tee mesa-commit.txt
+          git -C mesa describe --tags --always
+
+      - name: Verify Mesa Turnip build options
+        shell: bash
+        run: |
+          set -euxo pipefail
+          grep -n "freedreno-kmds" mesa/meson.options
+          grep -n "vulkan-drivers" mesa/meson.options
+          grep -n "android-stub" mesa/meson.options
+
+      - name: Configure Android ARM64 Turnip (KGSL)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          meson setup "$BUILD_DIR" mesa \
+            --cross-file android-aarch64-turnip.ini \
+            --prefix=/usr \
+            --libdir=lib \
+            --buildtype=release \
+            --strip \
+            -Dplatforms=android \
+            -Dplatform-sdk-version="$ANDROID_API" \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Degl=disabled \
+            -Dglx=disabled \
+            -Dgallium-drivers=[] \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Dllvm=disabled \
+            -Dgbm=disabled \
+            -Dbuild-tests=false \
+            -Db_lto=false
+
+      - name: Verify Turnip configuration
+        shell: bash
+        run: |
+          set -euxo pipefail
+          meson configure "$BUILD_DIR" | tee meson-configure-summary.txt
+          grep -Ei 'platforms|vulkan-drivers|freedreno-kmds|gallium-drivers|llvm|egl|glx' \
+            meson-configure-summary.txt
+          grep -q "freedreno" meson-configure-summary.txt
+          grep -q "kgsl" meson-configure-summary.txt
+
+      - name: Compile Turnip
+        shell: bash
+        run: |
+          set -euxo pipefail
+          meson compile -C "$BUILD_DIR" -j 4
+
+      - name: Locate and validate Turnip library
+        shell: bash
+        run: |
+          set -euxo pipefail
+          DRIVER="$BUILD_DIR/src/freedreno/vulkan/libvulkan_freedreno.so"
+          if [[ ! -f "$DRIVER" ]]; then
+            echo "::error::Expected Turnip library was not produced"
+            find "$BUILD_DIR" \( -name 'libvulkan_freedreno.so' -o -name '*.so' \) | head -100
+            exit 1
+          fi
+
+          "$ANDROID_TOOLCHAIN/bin/llvm-readelf" -h "$DRIVER" | tee turnip-elf-header.txt
+          "$ANDROID_TOOLCHAIN/bin/llvm-readelf" -d "$DRIVER" | tee turnip-elf-dynamic.txt
+          grep -q 'AArch64' turnip-elf-header.txt
+          file "$DRIVER"
+
+      - name: Package Winlator driver archive
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$PACKAGE_DIR/metadata"
+          cp "$BUILD_DIR/src/freedreno/vulkan/libvulkan_freedreno.so" "$PACKAGE_DIR/"
+
+          cat > "$PACKAGE_DIR/meta.json" <<EOF
+          {
+            "schemaVersion": 1,
+            "name": "Custom Mesa 26.2.8 Turnip A810 KGSL",
+            "description": "Experimental Android ARM64 Turnip build for Adreno 810 and classic Winlator",
+            "author": "Deathblinger1",
+            "packageVersion": "1",
+            "vendor": "mesa",
+            "driverVersion": "Mesa-26.2.8",
+            "minApi": 29,
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          EOF
+
+          cp mesa-commit.txt android-aarch64-turnip.ini \
+            meson-configure-summary.txt turnip-elf-header.txt \
+            turnip-elf-dynamic.txt "$PACKAGE_DIR/metadata/"
+
+          {
+            echo "Mesa ref: $MESA_REF"
+            echo "Mesa commit: $(cat mesa-commit.txt)"
+            echo "Driver: Freedreno Vulkan / Turnip"
+            echo "Kernel interface: KGSL"
+            echo "Target: Android Bionic"
+            echo "Android API: $ANDROID_API"
+            echo "ABI: $ANDROID_ABI"
+            echo "GPU validation target: Qualcomm Adreno 810"
+            echo "Android NDK: r27c"
+            echo "LLVM: disabled"
+            echo "Built at UTC: $(date -u +%FT%TZ)"
+            echo
+            echo "Experimental baseline build; not yet tested on the target phone."
+            echo "No A810-specific rendering patches have been applied."
+          } > "$PACKAGE_DIR/metadata/build-info.txt"
+
+          (
+            cd "$PACKAGE_DIR"
+            sha256sum libvulkan_freedreno.so meta.json > metadata/SHA256SUMS
+            zip -qr ../Mesa-26.2.8-Turnip-A810-Android-ARM64.zip .
+          )
+
+          unzip -t Mesa-26.2.8-Turnip-A810-Android-ARM64.zip
+
+      - name: Upload Turnip package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mesa-26.2.8-Turnip-A810-Android-ARM64
+          path: Mesa-26.2.8-Turnip-A810-Android-ARM64.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload diagnostics even when build fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-turnip-a810-build-diagnostics
+          path: |
+            build-turnip-android-aarch64/meson-logs/
+            android-aarch64-turnip.ini
+            mesa-commit.txt
+            meson-configure-summary.txt
+            turnip-elf-header.txt
+            turnip-elf-dynamic.txt
+          if-no-files-found: warn
+          retention-days: 14
