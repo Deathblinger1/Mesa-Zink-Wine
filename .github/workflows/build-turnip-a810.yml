@@ -99,17 +99,7 @@ jobs:
           [binaries]
           ar = toolchain / 'bin/llvm-ar'
           c = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang'
-          cpp = [
-            toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang++',
-            '-fno-exceptions',
-            '-fno-unwind-tables',
-            '-fno-asynchronous-unwind-tables',
-            '--start-no-unused-arguments',
-            '-static-libstdc++',
-            '--end-no-unused-arguments'
-          ]
-          c_ld = 'lld'
-          cpp_ld = 'lld'
+          cpp = toolchain / 'bin/aarch64-linux-android${ANDROID_API}-clang++'
           strip = toolchain / 'bin/llvm-strip'
           pkg-config = '/usr/bin/pkg-config'
 
@@ -123,6 +113,37 @@ jobs:
           needs_exe_wrapper = true
           EOF
           cat android-aarch64-turnip.ini
+
+      - name: Prepare Android NDK Vulkan pkg-config metadata
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SYSROOT="$ANDROID_TOOLCHAIN/sysroot"
+          VULKAN_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API"
+          if [[ ! -f "$VULKAN_LIBDIR/libvulkan.so" ]]; then
+            VULKAN_LIBDIR="$SYSROOT/usr/lib/aarch64-linux-android"
+          fi
+
+          test -f "$SYSROOT/usr/include/vulkan/vulkan.h"
+          test -f "$VULKAN_LIBDIR/libvulkan.so"
+
+          mkdir -p "$RUNNER_TEMP/android-vulkan-pkgconfig"
+          cat > "$RUNNER_TEMP/android-vulkan-pkgconfig/vulkan.pc" <<EOF
+          prefix=$SYSROOT/usr
+          includedir=\${prefix}/include
+          libdir=$VULKAN_LIBDIR
+
+          Name: Vulkan
+          Description: Android NDK Vulkan headers and system stub
+          Version: 1.0.0
+          Libs: -L\${libdir} -lvulkan
+          Cflags: -I\${includedir}
+          EOF
+
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/android-vulkan-pkgconfig" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_LIBDIR=$RUNNER_TEMP/android-vulkan-pkgconfig" >> "$GITHUB_ENV"
+          pkg-config --modversion vulkan
+          pkg-config --cflags --libs vulkan
 
       - name: Fetch Mesa source
         shell: bash
