@@ -52,6 +52,7 @@ jobs:
           "$RUNNER_TEMP/mesa-venv/bin/pip" install \
             "meson>=1.4.0,<2" ninja mako packaging pyyaml ply jinja2
           echo "$RUNNER_TEMP/mesa-venv/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/mesa-venv/bin:$PATH"
           meson --version
           ninja --version
 
@@ -136,6 +137,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          test -f mesa/meson.options
           grep -n "freedreno-kmds" mesa/meson.options
           grep -n "vulkan-drivers" mesa/meson.options
           grep -n "android-stub" mesa/meson.options
@@ -155,21 +157,16 @@ jobs:
             -Dandroid-stub=true \
             -Dandroid-libbacktrace=disabled \
             -Degl=disabled \
-            -Dglx=disabled \
-            -Dgallium-drivers=[] \
+            -Dgallium-drivers= \
             -Dvulkan-drivers=freedreno \
-            -Dfreedreno-kmds=kgsl \
-            -Dllvm=disabled \
-            -Dgbm=disabled \
-            -Dbuild-tests=false \
-            -Db_lto=false
+            -Dfreedreno-kmds=kgsl
 
       - name: Verify Turnip configuration
         shell: bash
         run: |
           set -euxo pipefail
           meson configure "$BUILD_DIR" | tee meson-configure-summary.txt
-          grep -Ei 'platforms|vulkan-drivers|freedreno-kmds|gallium-drivers|llvm|egl|glx' \
+          grep -Ei 'platforms|vulkan-drivers|freedreno-kmds|gallium-drivers|egl' \
             meson-configure-summary.txt
           grep -q "freedreno" meson-configure-summary.txt
           grep -q "kgsl" meson-configure-summary.txt
