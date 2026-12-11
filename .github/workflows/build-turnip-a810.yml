@@ -41,7 +41,7 @@ jobs:
             python3 python3-venv python3-pip \
             flex bison glslang-tools spirv-tools \
             zlib1g-dev libexpat1-dev libzstd-dev \
-            libelf-dev libxml2-utils file zip
+            libelf-dev libxml2-utils file zip patchelf
 
       - name: Install Meson and Ninja
         shell: bash
@@ -108,6 +108,9 @@ jobs:
           cpu_family = 'aarch64'
           cpu = 'armv8'
           endian = 'little'
+
+          [built-in options]
+          cpp_link_args = ['-static-libstdc++']
 
           [properties]
           needs_exe_wrapper = true
@@ -219,9 +222,27 @@ jobs:
             exit 1
           fi
 
+          # Mesa's Android stub link setup can add this build-tree-style RUNPATH.
+          # The final Winlator driver must resolve Android platform libraries via
+          # the Android linker namespace, not a nonexistent packaged android_stub.
+          patchelf --remove-rpath "$DRIVER"
+
           "$ANDROID_TOOLCHAIN/bin/llvm-readelf" -h "$DRIVER" | tee turnip-elf-header.txt
           "$ANDROID_TOOLCHAIN/bin/llvm-readelf" -d "$DRIVER" | tee turnip-elf-dynamic.txt
           grep -q 'AArch64' turnip-elf-header.txt
+
+          if grep -q 'RUNPATH\|RPATH' turnip-elf-dynamic.txt; then
+            echo "::error::Unexpected RPATH/RUNPATH remains in Turnip library"
+            exit 1
+          fi
+
+          if grep -q 'libc++_shared.so' turnip-elf-dynamic.txt; then
+            echo "::error::Static C++ runtime was not applied; libc++_shared.so remains required"
+            exit 1
+          fi
+
+          echo "=== Final driver dependencies ==="
+          grep 'NEEDED' turnip-elf-dynamic.txt
           file "$DRIVER"
 
       - name: Package Winlator driver archive
