@@ -140,8 +140,18 @@ jobs:
           Cflags: -I\${includedir}
           EOF
 
-          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/android-vulkan-pkgconfig" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_LIBDIR=$RUNNER_TEMP/android-vulkan-pkgconfig" >> "$GITHUB_ENV"
+          VULKAN_PKGCONFIG_DIR="$RUNNER_TEMP/android-vulkan-pkgconfig"
+          test -s "$VULKAN_PKGCONFIG_DIR/vulkan.pc"
+
+          # GITHUB_ENV affects later steps only; export for this step too.
+          echo "PKG_CONFIG_PATH=$VULKAN_PKGCONFIG_DIR" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_LIBDIR=$VULKAN_PKGCONFIG_DIR" >> "$GITHUB_ENV"
+          export PKG_CONFIG_PATH="$VULKAN_PKGCONFIG_DIR"
+          export PKG_CONFIG_LIBDIR="$VULKAN_PKGCONFIG_DIR"
+
+          echo "=== Vulkan pkg-config file ==="
+          cat "$VULKAN_PKGCONFIG_DIR/vulkan.pc"
+          echo "=== Verify Vulkan package ==="
           pkg-config --modversion vulkan
           pkg-config --cflags --libs vulkan
 
