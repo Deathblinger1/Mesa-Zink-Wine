@@ -6,7 +6,7 @@ on:
       mesa_ref:
         description: "Mesa tag, branch, or commit"
         required: true
-        default: "mesa-26.2.8"
+        default: "main"
 
 permissions:
   contents: read
@@ -165,6 +165,8 @@ jobs:
           git clone --depth 1 --branch "$MESA_REF" \
             https://gitlab.freedesktop.org/mesa/mesa.git mesa
           git -C mesa rev-parse HEAD | tee mesa-commit.txt
+          MESA_VERSION="$(git -C mesa describe --tags --always)"
+          echo "MESA_VERSION=$MESA_VERSION" >> "$GITHUB_ENV"
           git -C mesa describe --tags --always
 
       - name: Verify Mesa Turnip build options
@@ -255,12 +257,12 @@ jobs:
           cat > "$PACKAGE_DIR/meta.json" <<EOF
           {
             "schemaVersion": 1,
-            "name": "Custom Mesa 26.2.8 Turnip A810 KGSL",
-            "description": "Experimental Android ARM64 Turnip build for Adreno 810 and classic Winlator",
+            "name": "Upstream Mesa Turnip A810 KGSL",
+            "description": "Unmodified upstream Mesa Android ARM64 Turnip build for Adreno 810 and classic Winlator",
             "author": "Deathblinger1",
             "packageVersion": "1",
             "vendor": "mesa",
-            "driverVersion": "Mesa-26.2.8",
+            "driverVersion": "Mesa-${MESA_VERSION}",
             "minApi": 29,
             "libraryName": "libvulkan_freedreno.so"
           }
@@ -283,23 +285,23 @@ jobs:
             echo "LLVM: disabled"
             echo "Built at UTC: $(date -u +%FT%TZ)"
             echo
-            echo "Experimental baseline build; not yet tested on the target phone."
+            echo "Unmodified upstream Mesa baseline; not yet tested on the target phone."
             echo "No A810-specific rendering patches have been applied."
           } > "$PACKAGE_DIR/metadata/build-info.txt"
 
           (
             cd "$PACKAGE_DIR"
             sha256sum libvulkan_freedreno.so meta.json > metadata/SHA256SUMS
-            zip -qr ../Mesa-26.2.8-Turnip-A810-Android-ARM64.zip .
+            zip -qr "../Mesa-${MESA_VERSION}-Turnip-A810-Android-ARM64.zip" .
           )
 
-          unzip -t Mesa-26.2.8-Turnip-A810-Android-ARM64.zip
+          unzip -t "Mesa-${MESA_VERSION}-Turnip-A810-Android-ARM64.zip"
 
       - name: Upload Turnip package
         uses: actions/upload-artifact@v4
         with:
-          name: Mesa-26.2.8-Turnip-A810-Android-ARM64
-          path: Mesa-26.2.8-Turnip-A810-Android-ARM64.zip
+          name: Mesa-upstream-Turnip-A810-Android-ARM64
+          path: Mesa-*-Turnip-A810-Android-ARM64.zip
           if-no-files-found: error
           retention-days: 14
 
